@@ -2,123 +2,224 @@ package server
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"time"
+
+	"github.com/starcloud530/keel-sandbox/internal/sandbox"
 )
 
 func (s *Server) handleInfo(w http.ResponseWriter, _ *http.Request) {
-	pathEnv := os.Getenv("PATH")
-	info := map[string]any{
-		"name":          "keel-sandbox",
-		"version":       s.cfg.Version,
-		"mode":          s.cfg.Mode,
-		"workspaceRoot": s.cfg.WorkspaceRoot,
-		"paths": map[string]string{
-			"workspace": s.cfg.WorkspaceRoot,
-			"tmp":       os.TempDir(),
-			"path":      pathEnv,
-		},
-		"pythonRuntimes": detectPythonRuntimes(),
-		"runtimes":       detectRuntimes(),
-		"capabilities": map[string]bool{
-			"commands": true,
-			"shells":   true, // create/list skeleton; full PTY TODO
-			"pty":      false,
-		},
-	}
-	writeJSON(w, http.StatusOK, info)
+	writeJSON(w, http.StatusOK, s.cfg.Sandbox.Info())
 }
 
-type commandRequest struct {
-	Command string `json:"command"`
-	Timeout string `json:"timeout,omitempty"` // e.g. "30s"
-}
-
-func (s *Server) handleCommands(w http.ResponseWriter, r *http.Request) {
-	var req commandRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
-		return
+func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.Query().Get("path")
+	if path == "" {
+		path = "."
 	}
-	if req.Command == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "command is required"})
-		return
-	}
-	timeout := 60 * time.Second
-	if req.Timeout != "" {
-		if d, err := time.ParseDuration(req.Timeout); err == nil {
-			timeout = d
-		}
-	}
-	res, err := s.cfg.Runner.Exec(r.Context(), req.Command, timeout)
+	shellID := r.URL.Query().Get("shellId")
+	entries, err := s.cfg.Sandbox.Files.List(path, shellID)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, entries)
+}
+
+func (s *Server) handleReadFile(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.Query().Get("path")
+	if path == "" {
+		writeErr(w, http.StatusBadRequest, "缺少参数 path")
+		return
+	}
+	shellID := r.URL.Query().Get("shellId")
+	content, err := s.cfg.Sandbox.Files.Read(path, shellID)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"content": content})
+}
+
+func (s *Server) handleWriteFile(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+		ShellID string `json:"shellId"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if body.Path == "" {
+		writeErr(w, http.StatusBadRequest, "缺少字符串参数 path")
+		return
+	}
+	if err := s.cfg.Sandbox.Files.Write(body.Path, body.Content, body.ShellID); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	out := map[string]any{"ok": true}
+	if body.ShellID != "" {
+		out["shellId"] = body.ShellID
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleReplaceFile(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path       string `json:"path"`
+		OldText    string `json:"oldText"`
+		NewText    string `json:"newText"`
+		ReplaceAll bool   `json:"replaceAll"`
+		Regex      bool   `json:"regex"`
+		ShellID    string `json:"shellId"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if body.Path == "" {
+		writeErr(w, http.StatusBadRequest, "缺少字符串参数 path")
+		return
+	}
+	res, err := s.cfg.Sandbox.Files.Replace(body.Path, body.OldText, body.NewText, sandbox.FileReplaceOptions{
+		ReplaceAll: body.ReplaceAll,
+		Regex:      body.Regex,
+		ShellID:    body.ShellID,
+	})
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	out := map[string]any{"matches": res.Matches}
+	if body.ShellID != "" {
+		out["shellId"] = body.ShellID
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleCreateShell(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path          string            `json:"path"`
+		Export        map[string]string `json:"export"`
+		Init          string            `json:"init"`
+		Cwd           string            `json:"cwd"`
+		IdleTimeoutMs *int              `json:"idleTimeoutMs"`
+	}
+	// empty body is ok
+	_ = readJSON(r, &body)
+	res, err := s.cfg.Sandbox.Shells.Create(r.Context(), sandbox.ShellCreateOptions{
+		Path: body.Path, Export: body.Export, Init: body.Init,
+		Cwd: body.Cwd, IdleTimeoutMs: body.IdleTimeoutMs,
+	})
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
 }
 
-type createShellRequest struct {
-	Cwd string `json:"cwd,omitempty"`
-}
-
-func (s *Server) handleCreateShell(w http.ResponseWriter, r *http.Request) {
-	var req createShellRequest
-	_ = json.NewDecoder(r.Body).Decode(&req)
-	cwd := req.Cwd
-	if cwd != "" && !filepath.IsAbs(cwd) {
-		cwd = filepath.Join(s.cfg.WorkspaceRoot, cwd)
-	}
-	sh := s.cfg.Runner.CreateShell(cwd)
-	writeJSON(w, http.StatusCreated, sh)
-}
-
 func (s *Server) handleListShells(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
-		"shells": s.cfg.Runner.ListShells(),
-	})
-}
-
-func (s *Server) handleGetShell(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	sh, ok := s.cfg.Runner.GetShell(id)
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "shell not found"})
+	items, err := s.cfg.Sandbox.Shells.List()
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, sh)
+	writeJSON(w, http.StatusOK, items)
 }
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	_ = enc.Encode(v)
+func (s *Server) handleCommands(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Command   string `json:"command"`
+		Cwd       string `json:"cwd"`
+		TimeoutMs *int   `json:"timeoutMs"`
+		ShellID   string `json:"shellId"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if body.Command == "" {
+		writeErr(w, http.StatusBadRequest, "缺少字符串参数 command")
+		return
+	}
+	res, err := s.cfg.Sandbox.Commands.Run(r.Context(), body.Command, sandbox.CommandRunOptions{
+		Cwd: body.Cwd, TimeoutMs: body.TimeoutMs, ShellID: body.ShellID,
+	})
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
-func detectPythonRuntimes() []map[string]string {
-	var out []map[string]string
-	for _, name := range []string{"python3", "python"} {
-		if p, err := exec.LookPath(name); err == nil {
-			out = append(out, map[string]string{"name": name, "path": p})
-		}
+func (s *Server) handleStartJob(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Command string `json:"command"`
+		Cwd     string `json:"cwd"`
 	}
-	if out == nil {
-		out = []map[string]string{}
+	if err := readJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
 	}
-	return out
+	if body.Command == "" {
+		writeErr(w, http.StatusBadRequest, "缺少字符串参数 command")
+		return
+	}
+	job, err := s.cfg.Sandbox.Commands.Start(r.Context(), body.Command, sandbox.CommandStartOptions{Cwd: body.Cwd})
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"jobId": job.JobID})
 }
 
-func detectRuntimes() map[string]any {
-	runtimes := map[string]any{}
-	for _, name := range []string{"node", "go", "python3", "bash"} {
-		if p, err := exec.LookPath(name); err == nil {
-			runtimes[name] = map[string]string{"path": p}
-		}
+func (s *Server) handleJobOutput(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	job, ok := s.cfg.Sandbox.Commands.GetJob(id)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "没有作业 "+id)
+		return
 	}
-	return runtimes
+	writeJSON(w, http.StatusOK, map[string]string{"output": job.ReadOutput()})
 }
+
+func (s *Server) handleKillJob(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	job, ok := s.cfg.Sandbox.Commands.GetJob(id)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "没有作业 "+id)
+		return
+	}
+	job.Kill()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleKill(w http.ResponseWriter, _ *http.Request) {
+	s.cfg.Sandbox.Kill()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func readJSON(r *http.Request, dst any) error {
+	defer r.Body.Close()
+	limited := io.LimitReader(r.Body, bodyLimit+1)
+	b, err := io.ReadAll(limited)
+	if err != nil {
+		return err
+	}
+	if len(b) > bodyLimit {
+		return simpleError("请求体过大")
+	}
+	if len(b) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(b, dst); err != nil {
+		return simpleError("请求体不是 JSON")
+	}
+	return nil
+}
+
+type simpleError string
+
+func (e simpleError) Error() string { return string(e) }

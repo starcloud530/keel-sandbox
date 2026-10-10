@@ -1,0 +1,149 @@
+package sandbox
+
+import "time"
+
+// Mode mirrors Keel SandboxMode.
+type Mode string
+
+const (
+	ModeReadOnly         Mode = "read-only"
+	ModeWorkspaceWrite   Mode = "workspace-write"
+	ModeDangerFullAccess Mode = "danger-full-access"
+)
+
+// Paths mirrors Keel SandboxPaths.
+type Paths string
+
+const (
+	PathsWorkspace Paths = "workspace"
+	PathsAll       Paths = "all"
+)
+
+// ShellStatus is active or dead.
+type ShellStatus string
+
+const (
+	ShellActive ShellStatus = "active"
+	ShellDead   ShellStatus = "dead"
+)
+
+const (
+	DefaultIdleTimeout = 30 * time.Minute
+	CommandOutputLimit = 1024 * 1024
+	OutputMark         = "\n…输出已截断\n"
+	ShellsMetaDir      = ".agentos/shells"
+)
+
+// FileKind is file or directory.
+type FileKind string
+
+const (
+	FileKindFile      FileKind = "file"
+	FileKindDirectory FileKind = "directory"
+)
+
+// FileEntry is a list entry.
+type FileEntry struct {
+	Name string   `json:"name"`
+	Path string   `json:"path"`
+	Kind FileKind `json:"kind"`
+}
+
+// FileReplaceOptions for replace/edit.
+type FileReplaceOptions struct {
+	ReplaceAll bool
+	Regex      bool
+	ShellID    string
+}
+
+// FileReplaceResult is match count.
+type FileReplaceResult struct {
+	Matches int `json:"matches"`
+}
+
+// CommandResult is run outcome.
+type CommandResult struct {
+	Stdout    string `json:"stdout"`
+	Stderr    string `json:"stderr"`
+	ExitCode  int    `json:"exitCode"`
+	Signal    string `json:"signal,omitempty"`
+	Truncated bool   `json:"truncated"`
+	ShellID   string `json:"shellId,omitempty"`
+}
+
+// CommandRunOptions for run.
+type CommandRunOptions struct {
+	Cwd            string
+	TimeoutMs      *int
+	MaxOutputChars *int
+	ShellID        string
+}
+
+// CommandStartOptions for background jobs.
+type CommandStartOptions struct {
+	Cwd            string
+	MaxOutputChars *int
+}
+
+// ShellCreateOptions for persistent shells.
+type ShellCreateOptions struct {
+	Path           string            // PATH override
+	Export         map[string]string // extra env
+	Init           string
+	Cwd            string
+	IdleTimeoutMs  *int // nil = default 30m; 0 = disable
+}
+
+// ShellCreateResult from create.
+type ShellCreateResult struct {
+	ShellID string      `json:"shellId"`
+	Status  ShellStatus `json:"status"`
+	Logs    string      `json:"logs"`
+	Cwd     string      `json:"cwd"`
+}
+
+// ShellInfo for list.
+type ShellInfo struct {
+	ShellID    string            `json:"shellId"`
+	Status     ShellStatus       `json:"status"`
+	Cwd        string            `json:"cwd"`
+	CreatedAt  string            `json:"createdAt"`
+	LastUsedAt string            `json:"lastUsedAt"`
+	Path       string            `json:"path,omitempty"`
+	Export     map[string]string `json:"export,omitempty"`
+}
+
+// PythonRuntime discovered interpreter.
+type PythonRuntime struct {
+	Name      string `json:"name"`
+	Kind      string `json:"kind"` // conda | venv | system
+	Python    string `json:"python"`
+	Activate  string `json:"activate,omitempty"`
+	CondaRoot string `json:"condaRoot,omitempty"`
+	Prefix    string `json:"prefix"`
+}
+
+// Info is GET /info body (Keel-compatible).
+type Info struct {
+	Mode           Mode            `json:"mode"`
+	Paths          Paths           `json:"paths"`
+	WorkspaceRoot  string          `json:"workspaceRoot"`
+	PythonRuntimes []PythonRuntime `json:"pythonRuntimes"`
+	DefaultPython  string          `json:"defaultPython,omitempty"`
+	// Extra fields for operators (non-breaking for Keel clients).
+	Name           string         `json:"name,omitempty"`
+	Version        string         `json:"version,omitempty"`
+	Runtime        string         `json:"runtime,omitempty"` // local | docker
+	ConfineBackend string         `json:"confineBackend,omitempty"`
+	Runtimes       map[string]any `json:"runtimes,omitempty"`
+}
+
+// CreateOptions for opening a sandbox room.
+type CreateOptions struct {
+	WorkspaceRoot string
+	Mode          Mode
+	Paths         Paths
+	// AllowFallback permits bare process when bubblewrap/seatbelt unavailable.
+	// Docker containers typically set this true (container is the isolation).
+	AllowFallback bool
+}

@@ -9,6 +9,10 @@ services:
       - ${KEEL_WORKSPACE:-./workspace}:/workspace
     environment:
       KEEL_SANDBOX_API_KEY: ${KEEL_SANDBOX_API_KEY:-}
-    # Uncomment to keep container writable workspace only:
-    # read_only: false
+      # Optional AgentOS-compatible alias:
+      # AGENTOS_SANDBOX_API_KEY: ${AGENTOS_SANDBOX_API_KEY:-}
+    # bubblewrap inside Docker often needs user namespaces; without them the
+    # server falls back to bare process inside the container (still isolated from host).
+    # Uncomment if your host supports nested bwrap:
+    # privileged: true
     restart: unless-stopped

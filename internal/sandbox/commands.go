@@ -1,0 +1,245 @@
+package sandbox
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os/exec"
+	"strconv"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// Job is a background command.
+type Job struct {
+	JobID  string
+	cmd    *exec.Cmd
+	output *OutputBuffer
+	mu     sync.Mutex
+	done   chan struct{}
+	exit   CommandResult
+	err    error
+}
+
+func (j *Job) ReadOutput() string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.output.Take()
+}
+
+func (j *Job) Kill() {
+	if j.cmd != nil && j.cmd.Process != nil {
+		_ = killProcessGroup(j.cmd)
+	}
+	<-j.waitDone()
+}
+
+func (j *Job) waitDone() <-chan struct{} {
+	return j.done
+}
+
+// Commands runs one-shot and background jobs.
+type Commands struct {
+	mode          Mode
+	paths         Paths
+	workspaceRoot string
+	allowFallback bool
+	assertAlive   func() error
+	shells        *Shells
+
+	mu     sync.Mutex
+	jobs   map[string]*Job
+	nextID int
+}
+
+func newCommands(mode Mode, paths Paths, workspaceRoot string, allowFallback bool, assertAlive func() error, shells *Shells) *Commands {
+	return &Commands{
+		mode: mode, paths: paths, workspaceRoot: workspaceRoot,
+		allowFallback: allowFallback, assertAlive: assertAlive, shells: shells,
+		jobs: make(map[string]*Job), nextID: 1,
+	}
+}
+
+// Run waits for command completion. Non-zero exit is still a result.
+func (c *Commands) Run(ctx context.Context, command string, opts CommandRunOptions) (CommandResult, error) {
+	if err := c.assertAlive(); err != nil {
+		return CommandResult{}, err
+	}
+	if opts.ShellID != "" {
+		if c.shells == nil {
+			return CommandResult{}, fmt.Errorf("这间房间没有会话级 shell")
+		}
+		return c.shells.RunIn(ctx, opts.ShellID, command, opts)
+	}
+	cwd, err := ResolveSandboxPath(c.paths, c.workspaceRoot, ".")
+	if opts.Cwd != "" {
+		cwd, err = ResolveSandboxPath(c.paths, c.workspaceRoot, opts.Cwd)
+	} else {
+		cwd, err = ResolveSandboxPath(c.paths, c.workspaceRoot, ".")
+	}
+	if err != nil {
+		return CommandResult{}, err
+	}
+
+	argv, err := WrapArgv(c.mode, c.workspaceRoot, ShellArgv(command), c.paths, c.allowFallback)
+	if err != nil {
+		return CommandResult{}, err
+	}
+	runCtx := ctx
+	var cancel context.CancelFunc
+	if opts.TimeoutMs != nil && *opts.TimeoutMs > 0 {
+		runCtx, cancel = context.WithTimeout(ctx, time.Duration(*opts.TimeoutMs)*time.Millisecond)
+		defer cancel()
+	}
+
+	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
+	cmd.Dir = cwd
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+
+	limit := OutputLimit(opts.MaxOutputChars)
+	stdoutBuf := NewOutputBuffer(limit)
+	stderrBuf := NewOutputBuffer(limit)
+	cmd.Stdout = &writerPush{buf: stdoutBuf}
+	cmd.Stderr = &writerPush{buf: stderrBuf}
+
+	if err := cmd.Start(); err != nil {
+		return CommandResult{}, fmt.Errorf("命令启动失败: %v", err)
+	}
+	waitErr := cmd.Wait()
+	res := CommandResult{
+		Stdout:    stdoutBuf.Text(),
+		Stderr:    stderrBuf.Text(),
+		Truncated: stdoutBuf.Truncated() || stderrBuf.Truncated(),
+		ExitCode:  0,
+	}
+	if runCtx.Err() == context.DeadlineExceeded {
+		_ = killProcessGroup(cmd)
+		res.ExitCode = 1
+		res.Signal = "timeout"
+		if res.Stderr != "" {
+			res.Stderr += "\n"
+		}
+		res.Stderr += fmt.Sprintf("命令超时 %dms", *opts.TimeoutMs)
+		return res, nil
+	}
+	if waitErr != nil {
+		if ee, ok := waitErr.(*exec.ExitError); ok {
+			res.ExitCode = ee.ExitCode()
+			if status, ok := ee.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+				res.Signal = status.Signal().String()
+			}
+		} else {
+			return CommandResult{}, waitErr
+		}
+	}
+	return res, nil
+}
+
+// Start registers a background job.
+func (c *Commands) Start(ctx context.Context, command string, opts CommandStartOptions) (*Job, error) {
+	if err := c.assertAlive(); err != nil {
+		return nil, err
+	}
+	cwd := c.workspaceRoot
+	var err error
+	if opts.Cwd != "" {
+		cwd, err = ResolveSandboxPath(c.paths, c.workspaceRoot, opts.Cwd)
+	} else {
+		cwd, err = ResolveSandboxPath(c.paths, c.workspaceRoot, ".")
+	}
+	if err != nil {
+		return nil, err
+	}
+	argv, err := WrapArgv(c.mode, c.workspaceRoot, ShellArgv(command), c.paths, c.allowFallback)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Dir = cwd
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+
+	limit := OutputLimit(opts.MaxOutputChars)
+	out := NewOutputBuffer(limit)
+	cmd.Stdout = &writerPush{buf: out}
+	cmd.Stderr = &writerPush{buf: out}
+
+	c.mu.Lock()
+	id := strconv.Itoa(c.nextID)
+	c.nextID++
+	c.mu.Unlock()
+
+	job := &Job{JobID: id, cmd: cmd, output: out, done: make(chan struct{})}
+	if err := cmd.Start(); err != nil {
+		close(job.done)
+		return nil, fmt.Errorf("命令启动失败: %v", err)
+	}
+	c.mu.Lock()
+	c.jobs[id] = job
+	c.mu.Unlock()
+
+	go func() {
+		waitErr := cmd.Wait()
+		job.mu.Lock()
+		job.exit.ExitCode = 0
+		if waitErr != nil {
+			if ee, ok := waitErr.(*exec.ExitError); ok {
+				job.exit.ExitCode = ee.ExitCode()
+			} else {
+				job.err = waitErr
+			}
+		}
+		job.mu.Unlock()
+		c.mu.Lock()
+		delete(c.jobs, id)
+		c.mu.Unlock()
+		close(job.done)
+	}()
+	_ = ctx
+	return job, nil
+}
+
+// GetJob returns a live job.
+func (c *Commands) GetJob(id string) (*Job, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	j, ok := c.jobs[id]
+	return j, ok
+}
+
+// KillAll stops background jobs.
+func (c *Commands) KillAll() {
+	c.mu.Lock()
+	pending := make([]*Job, 0, len(c.jobs))
+	for _, j := range c.jobs {
+		pending = append(pending, j)
+	}
+	c.jobs = make(map[string]*Job)
+	c.mu.Unlock()
+	for _, j := range pending {
+		j.Kill()
+	}
+}
+
+type writerPush struct{ buf *OutputBuffer }
+
+func (w *writerPush) Write(p []byte) (int, error) {
+	w.buf.Push(string(p))
+	return len(p), nil
+}
+
+var _ io.Writer = (*writerPush)(nil)
+
+func killProcessGroup(cmd *exec.Cmd) error {
+	if cmd.Process == nil {
+		return nil
+	}
+	pgid, err := syscall.Getpgid(cmd.Process.Pid)
+	if err == nil {
+		_ = syscall.Kill(-pgid, syscall.SIGTERM)
+		time.Sleep(50 * time.Millisecond)
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		return nil
+	}
+	return cmd.Process.Kill()
+}

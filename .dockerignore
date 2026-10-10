@@ -1,4 +1,8 @@
+.bin
+/bin/
+/dist/
+/workspace/
 .git
-workspace
-*.md
-.gitignore
+*.test
+.env
+*.swp
