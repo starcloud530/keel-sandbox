@@ -1,0 +1,14 @@
+# Personal Agent recommended: isolated sandbox with python3 / node / go on PATH
+services:
+  keel-sandbox:
+    build: .
+    image: keel-sandbox:local
+    ports:
+      - "8787:8787"
+    volumes:
+      - ${KEEL_WORKSPACE:-./workspace}:/workspace
+    environment:
+      KEEL_SANDBOX_API_KEY: ${KEEL_SANDBOX_API_KEY:-}
+    # Uncomment to keep container writable workspace only:
+    # read_only: false
+    restart: unless-stopped
