@@ -49,6 +49,7 @@ type Shells struct {
 	workspaceRoot string
 	allowFallback bool
 	assertAlive   func() error
+	approve       Approver
 	metaRoot      string
 
 	mu    sync.Mutex
@@ -56,10 +57,10 @@ type Shells struct {
 	dead  map[string]shellMeta
 }
 
-func newShells(mode Mode, paths Paths, workspaceRoot string, allowFallback bool, assertAlive func() error) *Shells {
+func newShells(mode Mode, paths Paths, workspaceRoot string, allowFallback bool, assertAlive func() error, approve Approver) *Shells {
 	return &Shells{
 		mode: mode, paths: paths, workspaceRoot: workspaceRoot,
-		allowFallback: allowFallback, assertAlive: assertAlive,
+		allowFallback: allowFallback, assertAlive: assertAlive, approve: approve,
 		metaRoot: filepath.Join(workspaceRoot, ShellsMetaDir),
 		live:     make(map[string]*liveShell),
 		dead:     make(map[string]shellMeta),
@@ -183,7 +184,7 @@ func (s *Shells) Create(ctx context.Context, opts ShellCreateOptions) (ShellCrea
 		meta.Export = copyMap(opts.Export)
 	}
 
-	argv, err := WrapArgv(s.mode, s.workspaceRoot, []string{"/bin/bash"}, s.paths, s.allowFallback)
+	argv, err := WrapArgv(s.mode, s.workspaceRoot, []string{"/bin/bash", "--noprofile", "--norc"}, s.paths, s.allowFallback)
 	if err != nil {
 		return ShellCreateResult{}, err
 	}
@@ -237,9 +238,14 @@ func (s *Shells) Create(ctx context.Context, opts ShellCreateOptions) (ShellCrea
 
 	logs := ""
 	if strings.TrimSpace(opts.Init) != "" {
+		// Approval happens inside RunIn (same as a normal shell command).
 		timeout := 60_000
 		res, err := s.RunIn(ctx, shellID, opts.Init, CommandRunOptions{TimeoutMs: &timeout})
 		if err != nil {
+			if _, ok := err.(*ApprovalDenied); ok {
+				_ = s.killShell(shellID)
+				return ShellCreateResult{}, err
+			}
 			logs = err.Error()
 		} else {
 			parts := []string{}
@@ -373,6 +379,10 @@ func (s *Shells) RunIn(ctx context.Context, shellID, command string, opts Comman
 		return CommandResult{}, fmt.Errorf("没有活着的 shell %s", shellID)
 	}
 
+	if err := AssertApproved(ctx, s.approve, ApprovalRequest{Type: ApprovalRun, Command: command}); err != nil {
+		return CommandResult{}, err
+	}
+
 	runCommand := command
 	if opts.Cwd != "" {
 		resolved, err := ResolveSandboxPath(s.paths, s.workspaceRoot, opts.Cwd)
@@ -406,14 +416,21 @@ func (s *Shells) runPayload(ctx context.Context, shell *liveShell, command strin
 		return CommandResult{}, fmt.Errorf("shell %s 已不可写", shell.meta.ShellID)
 	}
 	startStdout := shell.stdoutBuf.Len()
+	startStderr := shell.stderrBuf.Len()
 	shell.mu.Unlock()
 
+	// High-entropy marker passed as printf arg (not format string).
 	marker := "__KEEL_" + strings.ReplaceAll(newShellID(), "-", "") + "__"
 	scriptPath := filepath.Join(s.metaRoot, shell.meta.ShellID+".cmd.sh")
-	if err := os.WriteFile(scriptPath, []byte(command+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(scriptPath, []byte(command+"\n"), 0o600); err != nil {
 		return CommandResult{}, err
 	}
-	payload := fmt.Sprintf(". %s\nprintf '\\n%s:%%s:%%s\\n' \"$?\" \"$(pwd -P)\"\n", shellQuote(scriptPath), marker)
+	defer func() { _ = os.Remove(scriptPath) }()
+	payload := fmt.Sprintf(
+		". %s\n__keel_ec=$?\nprintf '\\n%%s:%%s:%%s\\n' %s \"$__keel_ec\" \"$(pwd -P)\"\n",
+		shellQuote(scriptPath),
+		shellQuote(marker),
+	)
 
 	done := make(chan struct {
 		exitCode int
@@ -424,7 +441,7 @@ func (s *Shells) runPayload(ctx context.Context, shell *liveShell, command strin
 	}, 1)
 
 	go func() {
-		res := waitForMarker(shell, marker, startStdout, opts.TimeoutMs)
+		res := waitForMarker(shell, marker, startStdout, startStderr, opts.TimeoutMs)
 		done <- res
 	}()
 
@@ -458,7 +475,7 @@ func (s *Shells) runPayload(ctx context.Context, shell *liveShell, command strin
 	}
 }
 
-func waitForMarker(shell *liveShell, marker string, startStdout int, timeoutMs *int) (out struct {
+func waitForMarker(shell *liveShell, marker string, startStdout, startStderr int, timeoutMs *int) (out struct {
 	exitCode int
 	cwd      string
 	stdout   string
@@ -485,7 +502,11 @@ func waitForMarker(shell *liveShell, marker string, startStdout int, timeoutMs *
 			m := re.FindStringSubmatch(fromMarker)
 			if loc != nil && m != nil {
 				stdout := slice[:idx]
-				stderr := shell.stderrBuf.String()
+				errFull := shell.stderrBuf.String()
+				if startStderr > len(errFull) {
+					startStderr = len(errFull)
+				}
+				stderr := errFull[startStderr:]
 				consumed := startStdout + idx + 1 + loc[1]
 				shell.stdoutBuf.Reset()
 				shell.stdoutBuf.WriteString(full[consumed:])

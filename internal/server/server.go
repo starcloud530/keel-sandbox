@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/starcloud530/keel-sandbox/internal/sandbox"
@@ -13,20 +14,29 @@ const bodyLimit = 1024 * 1024
 
 // Config for HTTP server.
 type Config struct {
-	Addr    string
-	APIKey  string
-	Sandbox *sandbox.Sandbox
+	Addr               string
+	APIKey             string
+	Sandbox            *sandbox.Sandbox
+	SkillAllowPrefixes []string
+	// HTTPClient optional override for skill URL fetches (tests).
+	HTTPClient *http.Client
 }
 
 // Server is the Keel-compatible sandbox HTTP API.
 type Server struct {
-	cfg Config
-	mux *http.ServeMux
+	cfg      Config
+	mux      *http.ServeMux
+	placedMu sync.Mutex
+	placed   map[string]string // skill path → sha256 hex
 }
 
 // New builds the server.
 func New(cfg Config) *Server {
-	s := &Server{cfg: cfg, mux: http.NewServeMux()}
+	s := &Server{
+		cfg:    cfg,
+		mux:    http.NewServeMux(),
+		placed: make(map[string]string),
+	}
 	s.routes()
 	return s
 }
@@ -41,6 +51,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /shells", s.withAuth(s.handleCreateShell))
 	s.mux.HandleFunc("GET /shells", s.withAuth(s.handleListShells))
 	s.mux.HandleFunc("POST /commands", s.withAuth(s.handleCommands))
+	s.mux.HandleFunc("POST /commands/skill", s.withAuth(s.handleSkill))
 	s.mux.HandleFunc("POST /commands/jobs", s.withAuth(s.handleStartJob))
 	s.mux.HandleFunc("GET /commands/jobs/{id}/output", s.withAuth(s.handleJobOutput))
 	s.mux.HandleFunc("DELETE /commands/jobs/{id}", s.withAuth(s.handleKillJob))

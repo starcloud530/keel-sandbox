@@ -208,3 +208,68 @@ func TestIdleTimeout(t *testing.T) {
 	}
 	t.Fatal("shell did not idle-timeout")
 }
+
+func TestFilesWithShellCwd(t *testing.T) {
+	dir := t.TempDir()
+	sb, err := Open(CreateOptions{WorkspaceRoot: dir, AllowFallback: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sb.Kill()
+
+	idle := 0
+	created, err := sb.Shells.Create(context.Background(), ShellCreateOptions{
+		IdleTimeoutMs: &idle,
+		Init:          "mkdir -p nested && cd nested",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sb.Files.Write("from-shell.txt", "via-cwd", created.ShellID); err != nil {
+		t.Fatal(err)
+	}
+	// Relative path should land under nested/
+	target := filepath.Join(dir, "nested", "from-shell.txt")
+	b, err := os.ReadFile(target)
+	if err != nil || string(b) != "via-cwd" {
+		t.Fatalf("expected nested write: %v %q", err, b)
+	}
+	got, err := sb.Files.Read("from-shell.txt", created.ShellID)
+	if err != nil || got != "via-cwd" {
+		t.Fatalf("read via shell: %q %v", got, err)
+	}
+	entries, err := sb.Files.List(".", created.ShellID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range entries {
+		if e.Name == "from-shell.txt" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("list missing file: %+v", entries)
+	}
+}
+
+func TestApproveDeny(t *testing.T) {
+	dir := t.TempDir()
+	sb, err := Open(CreateOptions{
+		WorkspaceRoot: dir,
+		AllowFallback: true,
+		Approve:       DenyAllApprover,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sb.Kill()
+	if err := sb.Files.Write("x.txt", "no", ""); err == nil {
+		t.Fatal("expected approval denial")
+	} else if _, ok := err.(*ApprovalDenied); !ok {
+		t.Fatalf("want ApprovalDenied got %T %v", err, err)
+	}
+	if _, err := sb.Commands.Run(context.Background(), "echo hi", CommandRunOptions{}); err == nil {
+		t.Fatal("expected run denial")
+	}
+}

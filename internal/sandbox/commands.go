@@ -47,16 +47,18 @@ type Commands struct {
 	allowFallback bool
 	assertAlive   func() error
 	shells        *Shells
+	approve       Approver
 
 	mu     sync.Mutex
 	jobs   map[string]*Job
 	nextID int
 }
 
-func newCommands(mode Mode, paths Paths, workspaceRoot string, allowFallback bool, assertAlive func() error, shells *Shells) *Commands {
+func newCommands(mode Mode, paths Paths, workspaceRoot string, allowFallback bool, assertAlive func() error, shells *Shells, approve Approver) *Commands {
 	return &Commands{
 		mode: mode, paths: paths, workspaceRoot: workspaceRoot,
 		allowFallback: allowFallback, assertAlive: assertAlive, shells: shells,
+		approve: approve,
 		jobs: make(map[string]*Job), nextID: 1,
 	}
 }
@@ -72,7 +74,11 @@ func (c *Commands) Run(ctx context.Context, command string, opts CommandRunOptio
 		}
 		return c.shells.RunIn(ctx, opts.ShellID, command, opts)
 	}
-	cwd, err := ResolveSandboxPath(c.paths, c.workspaceRoot, ".")
+	if err := AssertApproved(ctx, c.approve, ApprovalRequest{Type: ApprovalRun, Command: command}); err != nil {
+		return CommandResult{}, err
+	}
+	var cwd string
+	var err error
 	if opts.Cwd != "" {
 		cwd, err = ResolveSandboxPath(c.paths, c.workspaceRoot, opts.Cwd)
 	} else {
@@ -139,6 +145,9 @@ func (c *Commands) Run(ctx context.Context, command string, opts CommandRunOptio
 // Start registers a background job.
 func (c *Commands) Start(ctx context.Context, command string, opts CommandStartOptions) (*Job, error) {
 	if err := c.assertAlive(); err != nil {
+		return nil, err
+	}
+	if err := AssertApproved(ctx, c.approve, ApprovalRequest{Type: ApprovalStart, Command: command}); err != nil {
 		return nil, err
 	}
 	cwd := c.workspaceRoot

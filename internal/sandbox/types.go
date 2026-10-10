@@ -146,4 +146,6 @@ type CreateOptions struct {
 	// AllowFallback permits bare process when bubblewrap/seatbelt unavailable.
 	// Docker containers typically set this true (container is the isolation).
 	AllowFallback bool
+	// Approve is optional. Nil = auto-approve (HTTP server default).
+	Approve Approver
 }

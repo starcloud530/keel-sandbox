@@ -7,12 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/starcloud530/keel-sandbox/internal/sandbox"
 	"github.com/starcloud530/keel-sandbox/internal/server"
 )
 
-const version = "0.2.0"
+const version = "0.3.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -41,24 +42,39 @@ Usage:
   keel-sandbox version
 
 Flags (serve):
-  --runtime          local | docker（部署形态；docker 镜像内默认 docker）
-  --sandbox-mode     read-only | workspace-write | danger-full-access（默认 workspace-write）
-  --paths            workspace | all（默认 workspace）
-  --workspace        工作区根目录（默认当前目录；Docker 内为 /workspace）
-  --addr             监听地址（默认 :8787）
-  --allow-fallback   无 bubblewrap/seatbelt 时允许裸跑（Docker 推荐开启）
+  --runtime            local | docker（部署形态；docker 镜像内默认 docker）
+  --sandbox-mode       read-only | workspace-write | danger-full-access（默认 workspace-write）
+  --paths              workspace | all（默认 workspace）
+  --workspace          工作区根目录（默认当前目录；Docker 内为 /workspace）
+  --addr               监听地址（默认 :8787）
+  --allow-fallback     无 bubblewrap/seatbelt 时允许裸跑（Docker 推荐开启）
+  --skill-allow-prefix 可重复；POST /commands/skill 白名单（本地目录或 URL 前缀）
+  --auto-approve       默认 true；HTTP 无交互 TTY，自动放行审批
+  --approve-webhook    可选；POST ApprovalRequest JSON，期望 {"allow":true}
 
 Env:
-  KEEL_SANDBOX_API_KEY   可选；设置后所有路由（含 /info）需 Bearer 或 X-Api-Key
-  KEEL_SANDBOX_MODE      同 --runtime（兼容旧环境变量）
-  AGENTOS_SANDBOX_API_KEY  若 KEEL_ 未设则回退读此变量（与 TS Keel 对齐）
+  KEEL_SANDBOX_API_KEY            可选；Bearer 或 X-Api-Key
+  AGENTOS_SANDBOX_API_KEY         KEEL_ 未设时回退
+  KEEL_SANDBOX_MODE               同 --runtime
+  KEEL_SANDBOX_SKILL_ALLOW_PREFIXES  逗号分隔白名单（与 --skill-allow-prefix 合并）
+  KEEL_SANDBOX_AUTO_APPROVE       true|false（默认 true）
+  KEEL_SANDBOX_APPROVE_WEBHOOK    审批回调 URL
 
 Examples:
   keel-sandbox serve --runtime local --workspace /tmp/ws --allow-fallback
+  keel-sandbox serve --skill-allow-prefix /opt/skills --skill-allow-prefix https://cdn.example/skills/
   docker compose up --build
 
-说明：TypeScript Keel 仓库仍保留 HTTP 客户端与工具导出；本仓库是运行时服务。
+说明：TypeScript Keel 仍保留 HTTP 客户端与工具导出；本仓库是运行时服务。
 `)
+}
+
+type multiFlag []string
+
+func (m *multiFlag) String() string { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error {
+	*m = append(*m, v)
+	return nil
 }
 
 func serveCmd(args []string) {
@@ -69,9 +85,12 @@ func serveCmd(args []string) {
 	workspace := fs.String("workspace", ".", "workspace root")
 	addr := fs.String("addr", ":8787", "listen address")
 	allowFallback := fs.Bool("allow-fallback", false, "allow bare process when bwrap unavailable")
+	autoApprove := fs.Bool("auto-approve", envBool("KEEL_SANDBOX_AUTO_APPROVE", true), "auto-approve sandbox ops (HTTP default)")
+	approveWebhook := fs.String("approve-webhook", strings.TrimSpace(os.Getenv("KEEL_SANDBOX_APPROVE_WEBHOOK")), "approval webhook URL")
+	var skillPrefixes multiFlag
+	fs.Var(&skillPrefixes, "skill-allow-prefix", "allow prefix for /commands/skill (repeatable)")
 	_ = fs.Parse(args)
 
-	// Docker image sets KEEL_SANDBOX_MODE=docker and typically wants fallback.
 	if *runtimeMode == "docker" && !flagPassed(fs, "allow-fallback") {
 		*allowFallback = true
 	}
@@ -102,11 +121,17 @@ func serveCmd(args []string) {
 		log.Fatalf("unsupported runtime %q", *runtimeMode)
 	}
 
+	approve, err := buildApprover(*autoApprove, strings.TrimSpace(*approveWebhook))
+	if err != nil {
+		log.Fatalf("approve: %v", err)
+	}
+
 	sb, err := sandbox.Open(sandbox.CreateOptions{
 		WorkspaceRoot: ws,
 		Mode:          mode,
 		Paths:         pathPolicy,
 		AllowFallback: *allowFallback,
+		Approve:       approve,
 	})
 	if err != nil {
 		log.Fatalf("open sandbox: %v", err)
@@ -119,17 +144,43 @@ func serveCmd(args []string) {
 		apiKey = strings.TrimSpace(os.Getenv("AGENTOS_SANDBOX_API_KEY"))
 	}
 
+	allow := append([]string{}, skillPrefixes...)
+	for _, p := range strings.Split(os.Getenv("KEEL_SANDBOX_SKILL_ALLOW_PREFIXES"), ",") {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			allow = append(allow, p)
+		}
+	}
+
 	srv := server.New(server.Config{
-		Addr:    *addr,
-		APIKey:  apiKey,
-		Sandbox: sb,
+		Addr:               *addr,
+		APIKey:             apiKey,
+		Sandbox:            sb,
+		SkillAllowPrefixes: allow,
 	})
 
-	log.Printf("keel-sandbox %s listening on %s (runtime=%s sandbox-mode=%s paths=%s workspace=%s confine=%s auth=%v)",
-		version, *addr, *runtimeMode, mode, pathPolicy, ws, sandbox.ConfineLabel(*allowFallback, *runtimeMode), apiKey != "")
+	approveMode := "auto"
+	if *approveWebhook != "" {
+		approveMode = "webhook"
+	} else if !*autoApprove {
+		approveMode = "deny-all"
+	}
+
+	log.Printf("keel-sandbox %s listening on %s (runtime=%s sandbox-mode=%s paths=%s workspace=%s confine=%s auth=%v approve=%s skillPrefixes=%d)",
+		version, *addr, *runtimeMode, mode, pathPolicy, ws, sandbox.ConfineLabel(*allowFallback, *runtimeMode), apiKey != "", approveMode, len(allow))
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func buildApprover(autoApprove bool, webhook string) (sandbox.Approver, error) {
+	if webhook != "" {
+		return sandbox.WebhookApprover(webhook, 30*time.Second, nil), nil
+	}
+	if autoApprove {
+		return nil, nil // nil Approver = auto-approve
+	}
+	return sandbox.DenyAllApprover, nil
 }
 
 func envOr(key, fallback string) string {
@@ -137,6 +188,21 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func envBool(key string, fallback bool) bool {
+	v := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
+	if v == "" {
+		return fallback
+	}
+	switch v {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return fallback
+	}
 }
 
 func flagPassed(fs *flag.FlagSet, name string) bool {

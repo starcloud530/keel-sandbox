@@ -22,7 +22,11 @@ ENV PATH="/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/s
     GOPATH="/home/sandbox/go" \
     KEEL_SANDBOX_MODE=docker
 
-RUN useradd -m -u 1000 -s /bin/bash sandbox \
+# bash -lc (one-shot /commands) resets PATH via /etc/profile; keep toolchains visible.
+RUN ln -sf /usr/local/go/bin/go /usr/local/bin/go \
+    && ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt \
+    && printf '%s\n' 'export PATH="/usr/local/go/bin:/usr/local/bin:$PATH"' > /etc/profile.d/keel-path.sh \
+    && useradd -m -u 1000 -s /bin/bash sandbox \
     && mkdir -p /workspace /home/sandbox/go \
     && chown -R sandbox:sandbox /workspace /home/sandbox
 

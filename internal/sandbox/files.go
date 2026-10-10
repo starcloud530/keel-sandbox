@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,12 +16,13 @@ type Files struct {
 	workspaceRoot string
 	assertAlive   func() error
 	cwdOf         func(shellID string) (string, bool)
+	approve       Approver
 }
 
-func newFiles(mode Mode, paths Paths, workspaceRoot string, assertAlive func() error, cwdOf func(string) (string, bool)) *Files {
+func newFiles(mode Mode, paths Paths, workspaceRoot string, assertAlive func() error, cwdOf func(string) (string, bool), approve Approver) *Files {
 	return &Files{
 		mode: mode, paths: paths, workspaceRoot: workspaceRoot,
-		assertAlive: assertAlive, cwdOf: cwdOf,
+		assertAlive: assertAlive, cwdOf: cwdOf, approve: approve,
 	}
 }
 
@@ -31,7 +33,9 @@ func (f *Files) resolvePath(path string, shellID string) (string, error) {
 			return "", fmt.Errorf("没有活着的 shell %s", shellID)
 		}
 		if !filepath.IsAbs(path) {
-			return ResolveSandboxPath(f.paths, f.workspaceRoot, filepath.Join(base, path))
+			// Relative paths are resolved against the shell's live cwd (Keel parity).
+			joined := filepath.Join(base, filepath.FromSlash(path))
+			return ResolveSandboxPath(f.paths, f.workspaceRoot, joined)
 		}
 	}
 	return ResolveSandboxPath(f.paths, f.workspaceRoot, path)
@@ -45,13 +49,13 @@ func (f *Files) resolveWritable(path string, shellID string) (string, error) {
 			return "", fmt.Errorf("没有活着的 shell %s", shellID)
 		}
 		if !filepath.IsAbs(path) {
-			target = filepath.Join(base, path)
+			target = filepath.Join(base, filepath.FromSlash(path))
 		}
 	}
 	return AssertCanWrite(f.mode, f.paths, f.workspaceRoot, target)
 }
 
-// Read file as UTF-8 text.
+// Read file as UTF-8 text (raw bytes decoded as string).
 func (f *Files) Read(path string, shellID string) (string, error) {
 	if err := f.assertAlive(); err != nil {
 		return "", err
@@ -67,8 +71,13 @@ func (f *Files) Read(path string, shellID string) (string, error) {
 	return string(b), nil
 }
 
-// Write overwrites file contents.
+// Write overwrites file contents (string / UTF-8).
 func (f *Files) Write(path string, content string, shellID string) error {
+	return f.WriteBytes(path, []byte(content), shellID)
+}
+
+// WriteBytes overwrites file with raw bytes (used by /commands/skill).
+func (f *Files) WriteBytes(path string, content []byte, shellID string) error {
 	if err := f.assertAlive(); err != nil {
 		return err
 	}
@@ -76,10 +85,13 @@ func (f *Files) Write(path string, content string, shellID string) error {
 	if err != nil {
 		return err
 	}
+	if err := AssertApproved(context.Background(), f.approve, ApprovalRequest{Type: ApprovalWrite, Path: path}); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(resolved), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(resolved, []byte(content), 0o644)
+	return os.WriteFile(resolved, content, 0o644)
 }
 
 // Replace edits matching fragments.
@@ -89,6 +101,11 @@ func (f *Files) Replace(path, oldText, newText string, opts FileReplaceOptions) 
 	}
 	resolved, err := f.resolveWritable(path, opts.ShellID)
 	if err != nil {
+		return FileReplaceResult{}, err
+	}
+	if err := AssertApproved(context.Background(), f.approve, ApprovalRequest{
+		Type: ApprovalEdit, Path: path, OldText: oldText, NewText: newText,
+	}); err != nil {
 		return FileReplaceResult{}, err
 	}
 	current, err := os.ReadFile(resolved)

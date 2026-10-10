@@ -65,9 +65,9 @@ func Open(opts CreateOptions) (*Sandbox, error) {
 		}
 		return nil
 	}
-	sb.Shells = newShells(mode, paths, ws, opts.AllowFallback, assertAlive)
-	sb.Commands = newCommands(mode, paths, ws, opts.AllowFallback, assertAlive, sb.Shells)
-	sb.Files = newFiles(mode, paths, ws, assertAlive, sb.Shells.CwdOf)
+	sb.Shells = newShells(mode, paths, ws, opts.AllowFallback, assertAlive, opts.Approve)
+	sb.Commands = newCommands(mode, paths, ws, opts.AllowFallback, assertAlive, sb.Shells, opts.Approve)
+	sb.Files = newFiles(mode, paths, ws, assertAlive, sb.Shells.CwdOf, opts.Approve)
 	return sb, nil
 }
 
