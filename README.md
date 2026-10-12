@@ -11,6 +11,8 @@ Linux 优先使用 **bubblewrap**；不可用时可用 `--allow-fallback`（Dock
 
 Kubernetes / AgentOS UI / Oracle 自动 redeploy：**未实现**，见 [NOTES.md](./NOTES.md)。变更见 [CHANGELOG.md](./CHANGELOG.md)。
 
+产品需求（开箱即用 / 闭环 / 主流基线）：[docs/产品需求-主流沙箱闭环.md](./docs/产品需求-主流沙箱闭环.md)。
+
 ## 快速开始
 
 ### Local
