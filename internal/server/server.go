@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/starcloud530/keel-sandbox/internal/sandbox"
@@ -24,18 +23,17 @@ type Config struct {
 
 // Server is the Keel-compatible sandbox HTTP API.
 type Server struct {
-	cfg      Config
-	mux      *http.ServeMux
-	placedMu sync.Mutex
-	placed   map[string]string // skill path → sha256 hex
+	cfg Config
+	mux *http.ServeMux
+	// skillFileLimit overrides the 32MiB skill payload cap (tests only; 0 = default).
+	skillFileLimit int
 }
 
 // New builds the server.
 func New(cfg Config) *Server {
 	s := &Server{
-		cfg:    cfg,
-		mux:    http.NewServeMux(),
-		placed: make(map[string]string),
+		cfg: cfg,
+		mux: http.NewServeMux(),
 	}
 	s.routes()
 	return s
@@ -47,6 +45,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /files", s.withAuth(s.handleListFiles))
 	s.mux.HandleFunc("GET /files/content", s.withAuth(s.handleReadFile))
 	s.mux.HandleFunc("PUT /files/content", s.withAuth(s.handleWriteFile))
+	s.mux.HandleFunc("POST /files/submit", s.withAuth(s.handleSubmitFile))
 	s.mux.HandleFunc("POST /files/replace", s.withAuth(s.handleReplaceFile))
 	s.mux.HandleFunc("POST /shells", s.withAuth(s.handleCreateShell))
 	s.mux.HandleFunc("GET /shells", s.withAuth(s.handleListShells))

@@ -9,12 +9,14 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/starcloud530/keel-sandbox/internal/sandbox"
 )
 
 const skillFileLimit = 32 * 1024 * 1024
+
+// submitBodyLimit fits one base64 payload at skillFileLimit plus a JSON envelope.
+const submitBodyLimit = skillFileLimit*4/3 + 1024*1024
 
 type skillFile struct {
 	Path string
@@ -66,114 +68,167 @@ func parseSkillFiles(raw []struct {
 	}
 	out := make([]skillFile, 0, len(raw))
 	for _, item := range raw {
-		if item.Path == "" {
+		if strings.TrimSpace(item.Path) == "" {
 			return nil, simpleError("缺少字符串参数 path")
-		}
-		if item.URL == "" {
-			return nil, simpleError("缺少字符串参数 url")
-		}
-		if item.Hash == "" {
-			return nil, simpleError("缺少字符串参数 hash")
 		}
 		rel, err := safeRelative(item.Path)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, skillFile{Path: rel, URL: item.URL, Hash: item.Hash})
+		item.URL = strings.TrimSpace(item.URL)
+		item.Hash = strings.TrimSpace(item.Hash)
+		// Both absent keeps the historical error so old clients still see "url".
+		if item.URL == "" && item.Hash == "" {
+			return nil, simpleError("缺少字符串参数 url")
+		}
+		if item.URL == "" {
+			sum, err := parseSHA256(item.Hash)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, skillFile{Path: rel, Hash: sum})
+			continue
+		}
+		if item.Hash == "" {
+			return nil, simpleError("缺少字符串参数 hash")
+		}
+		out = append(out, skillFile{Path: rel, URL: item.URL, Hash: canonHash(item.Hash)})
 	}
 	return out, nil
 }
 
 func (s *Server) runSkill(ctx context.Context, command string, files []skillFile) (sandbox.CommandResult, error) {
 	for _, file := range files {
-		s.placedMu.Lock()
-		prev, ok := s.placed[file.Path]
-		s.placedMu.Unlock()
-		if ok && prev == file.Hash {
+		got, present := s.diskHash(file.Path)
+		if present && got == file.Hash {
 			continue
 		}
-		bytes, err := s.loadAllowed(ctx, file.URL)
+		if file.URL == "" {
+			if present {
+				return sandbox.CommandResult{}, fmt.Errorf("哈希不符 %s", file.Path)
+			}
+			return sandbox.CommandResult{}, fmt.Errorf("文件未提交 %s", file.Path)
+		}
+		content, err := s.loadAllowed(ctx, file.URL, nil, false)
 		if err != nil {
 			return sandbox.CommandResult{}, err
 		}
-		sum := sha256.Sum256(bytes)
-		actual := hex.EncodeToString(sum[:])
-		if actual != file.Hash {
-			return sandbox.CommandResult{}, fmt.Errorf("哈希不符 %s", file.Path)
-		}
-		if err := s.cfg.Sandbox.Files.WriteBytes(file.Path, bytes, ""); err != nil {
+		if _, err := s.writeSkillFile(file.Path, content, file.Hash); err != nil {
 			return sandbox.CommandResult{}, err
 		}
-		s.placedMu.Lock()
-		s.placed[file.Path] = file.Hash
-		s.placedMu.Unlock()
 	}
 	return s.cfg.Sandbox.Commands.Run(ctx, command, sandbox.CommandRunOptions{})
 }
 
-func (s *Server) loadAllowed(ctx context.Context, url string) ([]byte, error) {
-	allow := s.cfg.SkillAllowPrefixes
-	if len(allow) == 0 {
+func (s *Server) loadAllowed(ctx context.Context, raw string, headers http.Header, httpOnly bool) ([]byte, error) {
+	if len(s.cfg.SkillAllowPrefixes) == 0 {
 		return nil, simpleError("没有配置白名单")
 	}
-	lower := strings.ToLower(url)
-	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
-		bare := url
-		if i := strings.IndexByte(url, '?'); i >= 0 {
-			bare = url[:i]
-		}
-		ok := false
-		for _, prefix := range allow {
-			if strings.HasPrefix(bare, prefix) {
-				ok = true
-				break
-			}
-		}
-		if !ok {
-			return nil, fmt.Errorf("地址不在白名单 %s", url)
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if err != nil {
-			return nil, err
-		}
-		client := s.cfg.HTTPClient
-		if client == nil {
-			client = &http.Client{
-				Timeout: 60 * time.Second,
-				CheckRedirect: func(*http.Request, []*http.Request) error {
-					return http.ErrUseLastResponse
-				},
-			}
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("拉取失败: %w", err)
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, fmt.Errorf("拉取失败 %d", resp.StatusCode)
-		}
-		limited := io.LimitReader(resp.Body, skillFileLimit+1)
-		b, err := io.ReadAll(limited)
-		if err != nil {
-			return nil, err
-		}
-		if len(b) > skillFileLimit {
-			return nil, simpleError("文件过大")
-		}
-		return b, nil
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, simpleError("缺少字符串参数 url")
 	}
-	if !allowedLocal(url, allow) {
-		return nil, fmt.Errorf("地址不在白名单 %s", url)
+	lower := strings.ToLower(raw)
+	isHTTP := strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+	if !isHTTP {
+		// file:// and filesystem paths are not a remote fetch. Legacy
+		// /commands/skill may still read an allowlisted local path.
+		if httpOnly || strings.HasPrefix(lower, "file:") {
+			return nil, fmt.Errorf("拒绝本地路径 %s", raw)
+		}
+		if len(headers) > 0 {
+			return nil, simpleError("本地路径不接受 headers")
+		}
+		return s.readAllowedLocal(raw)
 	}
-	b, err := os.ReadFile(url)
+	if err := urlAllowed(raw, s.cfg.SkillAllowPrefixes); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
 		return nil, err
 	}
-	if len(b) > skillFileLimit {
-		return nil, simpleError("文件过大")
+	for key, vals := range headers {
+		for _, v := range vals {
+			req.Header.Add(key, v)
+		}
 	}
-	return b, nil
+	resp, err := s.httpClient().Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("拉取失败: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("拉取失败 %d", resp.StatusCode)
+	}
+	return readLimited(resp.Body, s.maxFileBytes())
+}
+
+func (s *Server) maxFileBytes() int {
+	if s.skillFileLimit > 0 {
+		return s.skillFileLimit
+	}
+	return skillFileLimit
+}
+
+// diskHash is the skip key: same sha256 already on disk means do not transfer again.
+func (s *Server) diskHash(rel string) (string, bool) {
+	resolved, err := sandbox.ResolveInWorkspace(s.cfg.Sandbox.WorkspaceRoot, rel)
+	if err != nil {
+		return "", false
+	}
+	f, err := os.Open(resolved)
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return "", false
+	}
+	sum := sha256.New()
+	if _, err := io.Copy(sum, f); err != nil {
+		return "", false
+	}
+	return hex.EncodeToString(sum.Sum(nil)), true
+}
+
+func (s *Server) sameAndPresent(path, hash string) bool {
+	if hash == "" {
+		return false
+	}
+	got, ok := s.diskHash(path)
+	return ok && got == hash
+}
+
+func (s *Server) writeSkillFile(rel string, content []byte, expect string) (string, error) {
+	sum := sha256.Sum256(content)
+	actual := hex.EncodeToString(sum[:])
+	if expect != "" && canonHash(expect) != actual {
+		return "", fmt.Errorf("哈希不符 %s", rel)
+	}
+	if err := s.cfg.Sandbox.Files.WriteBytes(rel, content, ""); err != nil {
+		return "", err
+	}
+	return actual, nil
+}
+
+func parseSHA256(h string) (string, error) {
+	h = strings.ToLower(strings.TrimSpace(h))
+	if len(h) != sha256.Size*2 {
+		return "", simpleError("哈希格式无效")
+	}
+	if _, err := hex.DecodeString(h); err != nil {
+		return "", simpleError("哈希格式无效")
+	}
+	return h, nil
+}
+
+func canonHash(h string) string {
+	if parsed, err := parseSHA256(h); err == nil {
+		return parsed
+	}
+	return strings.TrimSpace(h)
 }
 
 func allowedLocal(file string, prefixes []string) bool {

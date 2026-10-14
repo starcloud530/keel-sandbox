@@ -11,7 +11,7 @@ services:
       KEEL_SANDBOX_API_KEY: ${KEEL_SANDBOX_API_KEY:-}
       # Optional AgentOS-compatible alias:
       # AGENTOS_SANDBOX_API_KEY: ${AGENTOS_SANDBOX_API_KEY:-}
-      # Comma-separated local dirs and/or URL prefixes for POST /commands/skill:
+      # Comma-separated local dirs and/or URL prefixes for /files/submit and /commands/skill:
       KEEL_SANDBOX_SKILL_ALLOW_PREFIXES: ${KEEL_SANDBOX_SKILL_ALLOW_PREFIXES:-}
       # Optional approval webhook (default is auto-approve):
       # KEEL_SANDBOX_APPROVE_WEBHOOK: ${KEEL_SANDBOX_APPROVE_WEBHOOK:-}
