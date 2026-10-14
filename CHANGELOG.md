@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0 — 2026-10-14
+
+### Added
+- `POST /files/submit` — place a skill file from base64 `bytes` or an allowlisted `https` URL (explicit `http://` prefixes only), then return `{ path, hash, skipped }`. Optional sha256 skips a repeat write. Fetch headers limited to `Authorization` and `X-Amz-*`. Redirects are not followed; `file://` and host filesystem paths are rejected.
+- `POST /commands/skill` accepts already-submitted `{ path, hash }` refs. The previous `{ path, url, hash }` payload still fetches from the allowlist (including local directory prefixes).
+
 ## 0.3.0 — 2026-10-11
 
 ### Added

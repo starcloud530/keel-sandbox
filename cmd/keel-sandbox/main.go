@@ -13,7 +13,7 @@ import (
 	"github.com/starcloud530/keel-sandbox/internal/server"
 )
 
-const version = "0.3.0"
+const version = "0.4.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -48,7 +48,7 @@ Flags (serve):
   --workspace          工作区根目录（默认当前目录；Docker 内为 /workspace）
   --addr               监听地址（默认 :8787）
   --allow-fallback     无 bubblewrap/seatbelt 时允许裸跑（Docker 推荐开启）
-  --skill-allow-prefix 可重复；POST /commands/skill 白名单（本地目录或 URL 前缀）
+  --skill-allow-prefix 可重复；/files/submit 的 URL 与 /commands/skill 旧 url 的白名单（本地目录或 URL 前缀）
   --auto-approve       默认 true；HTTP 无交互 TTY，自动放行审批
   --approve-webhook    可选；POST ApprovalRequest JSON，期望 {"allow":true}
 
@@ -88,7 +88,7 @@ func serveCmd(args []string) {
 	autoApprove := fs.Bool("auto-approve", envBool("KEEL_SANDBOX_AUTO_APPROVE", true), "auto-approve sandbox ops (HTTP default)")
 	approveWebhook := fs.String("approve-webhook", strings.TrimSpace(os.Getenv("KEEL_SANDBOX_APPROVE_WEBHOOK")), "approval webhook URL")
 	var skillPrefixes multiFlag
-	fs.Var(&skillPrefixes, "skill-allow-prefix", "allow prefix for /commands/skill (repeatable)")
+	fs.Var(&skillPrefixes, "skill-allow-prefix", "allow prefix for skill URL fetch (repeatable)")
 	_ = fs.Parse(args)
 
 	if *runtimeMode == "docker" && !flagPassed(fs, "allow-fallback") {

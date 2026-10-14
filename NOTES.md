@@ -16,7 +16,8 @@
 | `GET/PUT /files/content` | read / write；可选 `shellId` |
 | `POST /files/replace` | edit；`replaceAll` / `regex` / `shellId` |
 | `POST /commands` | run；`cwd` / `timeoutMs` / `shellId` |
-| `POST /commands/skill` | 白名单拉文件 + sha256 校验后写入工作区再执行；`--skill-allow-prefix` / `KEEL_SANDBOX_SKILL_ALLOW_PREFIXES` |
+| `POST /files/submit` | `bytes`（base64）或白名单 `url`；可选 sha256 跳过；`headers` 仅 `Authorization` / `X-Amz-*`；拒绝 `file://` 与本机路径 |
+| `POST /commands/skill` | 已提交文件用 path+hash 执行；旧 payload（path+url+hash，含白名单本地路径）仍可用。`--skill-allow-prefix` / `KEEL_SANDBOX_SKILL_ALLOW_PREFIXES` |
 | `POST/GET /shells` | create / list；PATH/`export`/`init`/`idleTimeoutMs`；元数据 `.agentos/shells/` |
 | `POST /commands/jobs` + output + DELETE | 后台作业 |
 | `POST /kill` | 收掉作业与会话 shell |

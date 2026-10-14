@@ -202,13 +202,17 @@ func (s *Server) handleKill(w http.ResponseWriter, _ *http.Request) {
 }
 
 func readJSON(r *http.Request, dst any) error {
+	return readJSONLimit(r, dst, bodyLimit)
+}
+
+func readJSONLimit(r *http.Request, dst any, limit int) error {
 	defer r.Body.Close()
-	limited := io.LimitReader(r.Body, bodyLimit+1)
+	limited := io.LimitReader(r.Body, int64(limit)+1)
 	b, err := io.ReadAll(limited)
 	if err != nil {
 		return err
 	}
-	if len(b) > bodyLimit {
+	if len(b) > limit {
 		return simpleError("请求体过大")
 	}
 	if len(b) == 0 {
