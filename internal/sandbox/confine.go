@@ -189,9 +189,13 @@ func ConfineLabel(allowFallback bool, runtimeMode string) string {
 	return string(b)
 }
 
-// EnvWithPath builds env from os.Environ with optional PATH override and exports.
-func EnvWithPath(pathOverride string, export map[string]string) []string {
+// MergeEnv layers process environ, then room env, then an optional PATH override,
+// then shell export. Later layers win on the same key.
+func MergeEnv(room map[string]string, pathOverride string, export map[string]string) []string {
 	env := os.Environ()
+	for k, v := range room {
+		env = setEnv(env, k, v)
+	}
 	if pathOverride != "" {
 		env = setEnv(env, "PATH", pathOverride)
 	}
@@ -199,6 +203,11 @@ func EnvWithPath(pathOverride string, export map[string]string) []string {
 		env = setEnv(env, k, v)
 	}
 	return env
+}
+
+// EnvWithPath builds env from os.Environ with optional PATH override and exports.
+func EnvWithPath(pathOverride string, export map[string]string) []string {
+	return MergeEnv(nil, pathOverride, export)
 }
 
 func setEnv(env []string, key, value string) []string {

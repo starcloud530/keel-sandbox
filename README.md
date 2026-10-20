@@ -56,7 +56,7 @@ docker compose up --build
 | Method | Path | 说明 |
 |--------|------|------|
 | GET | `/healthz` | 健康检查（无需鉴权） |
-| GET | `/info` | `mode`、`paths`、`workspaceRoot`、`pythonRuntimes`、`defaultPython` |
+| GET | `/info` | `mode`、`paths`、`workspaceRoot`、`pythonRuntimes`、`defaultPython`、`capabilities.envStore`、`envKeyCount` |
 | GET | `/files?path=` | 列目录；可选 `shellId`（相对路径按 shell cwd） |
 | GET | `/files/content?path=` | 读文件；可选 `shellId` |
 | PUT | `/files/content` | 写文件：`path`、`content`，可选 `shellId` |
@@ -66,6 +66,10 @@ docker compose up --build
 | POST | `/commands/skill` | 执行技能命令；`files` 引用已提交的 path/hash，或旧版 path/url/hash |
 | POST | `/shells` | 创建会话级 shell：`path`(PATH)、`export`、`init`、`cwd`、`idleTimeoutMs` |
 | GET | `/shells` | 列出 shell（`active`/`dead`） |
+| GET | `/env` | 房间级环境变量（secret 值打码为 `***`） |
+| PUT | `/env` | 合并写入多个变量；可选 `secrets` |
+| PUT | `/env/{key}` | 写入单个变量 |
+| DELETE | `/env/{key}` | 删除；不存在则 404 |
 | POST | `/commands/jobs` | 后台作业 |
 | GET | `/commands/jobs/{id}/output` | 取作业增量输出 |
 | DELETE | `/commands/jobs/{id}` | 停作业 |
@@ -76,6 +80,51 @@ docker compose up --build
 - 持久 `/bin/bash --noprofile --norc`；元数据在工作区 `.agentos/shells/<shellId>.json`
 - `run` / 文件工具可传 `shellId` 复用 cwd 与环境
 - 空闲超时默认 30 分钟（`idleTimeoutMs`；`0` 关闭）
+- 创建时并入房间级环境变量（见下）。同名键以本次 `path` / `export` 为准
+
+### 房间级环境变量
+
+持久保存在工作区 `.agentos/env.json`（权限 `0600`）。**v1 明文存储**，没有额外加密；保护靠文件权限和工作区卷的访问控制。与 `POST /shells` 的一次性 `export` 分开：房间变量会自动进之后新建的 shell 和一次性命令，不用每次再传。
+
+`GET /env` 与 `PUT /env` 的响应：
+
+```json
+{ "vars": { "FOO": "bar", "GITHUB_TOKEN": "***" }, "secrets": ["GITHUB_TOKEN"] }
+```
+
+`secrets` 列出标为 secret 的键；这些键在 `vars` 里的值固定为 `"***"`（占位，表示键存在）。非 secret 返回原值。`***` 同时是打码占位符，非 secret 的值如果恰好是这三个星号，读接口无法区分。
+
+`PUT /env` 合并写入，不删除未出现的键：
+
+```json
+{ "vars": { "A": "1" }, "secrets": ["A"] }
+```
+
+- `vars` 里的键写入或覆盖。省略 `secrets` 时，这些键记为非 secret。
+- 提供了 `secrets` 时：本次 `vars` 里、且出现在 `secrets` 中的键标为 secret，其余本次写入的键为非 secret。
+- `secrets` 里有、但 `vars` 里没有的键：房间里已存在则只改 secret 标记、不改值；不存在则 400。
+
+`PUT /env/{key}`：
+
+```json
+{ "value": "ghp_…", "secret": true }
+```
+
+`value` 必填（可以是空字符串）。`secret` 省略则为 false。响应只有 `{ "key", "secret" }`，不回显 value。
+
+`DELETE /env/{key}` 删除该键；不存在返回 404。
+
+注入只发生在**新进程**上，顺序是：
+
+1. 服务进程当前环境
+2. 房间 env（覆盖同名）
+3. `POST /shells` 的 `path`（若有，覆盖 `PATH`）
+4. `POST /shells` 的 `export`（同名时覆盖房间 env）
+
+- `init` 在这个 shell 进程里跑，因此看得到合并结果，它拉起的子进程也会继承。
+- `POST /commands` **不带** `shellId`：按 1–2 注入该次命令。`POST /commands/skill` 也是一次性命令，同样注入。
+- `POST /commands` **带** `shellId`：**不再**合并房间 env。shell 只用创建时的环境；之后改 `/env` 不会进已经在跑的 shell，需要新建 shell。
+- `POST /commands/jobs` 是新进程，启动时按 1–2 注入；已经在跑的作业不会热更新。
 
 ### `POST /files/submit`
 

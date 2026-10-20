@@ -87,11 +87,11 @@ type CommandStartOptions struct {
 
 // ShellCreateOptions for persistent shells.
 type ShellCreateOptions struct {
-	Path           string            // PATH override
-	Export         map[string]string // extra env
-	Init           string
-	Cwd            string
-	IdleTimeoutMs  *int // nil = default 30m; 0 = disable
+	Path          string            // PATH override
+	Export        map[string]string // extra env
+	Init          string
+	Cwd           string
+	IdleTimeoutMs *int // nil = default 30m; 0 = disable
 }
 
 // ShellCreateResult from create.
@@ -136,6 +136,13 @@ type Info struct {
 	Runtime        string         `json:"runtime,omitempty"` // local | docker
 	ConfineBackend string         `json:"confineBackend,omitempty"`
 	Runtimes       map[string]any `json:"runtimes,omitempty"`
+	Capabilities   Capabilities   `json:"capabilities"`
+	EnvKeyCount    int            `json:"envKeyCount"`
+}
+
+// Capabilities is the feature flags block on GET /info.
+type Capabilities struct {
+	EnvStore bool `json:"envStore"`
 }
 
 // CreateOptions for opening a sandbox room.

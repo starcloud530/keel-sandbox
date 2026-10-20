@@ -48,19 +48,28 @@ type Commands struct {
 	assertAlive   func() error
 	shells        *Shells
 	approve       Approver
+	env           *EnvStore
 
 	mu     sync.Mutex
 	jobs   map[string]*Job
 	nextID int
 }
 
-func newCommands(mode Mode, paths Paths, workspaceRoot string, allowFallback bool, assertAlive func() error, shells *Shells, approve Approver) *Commands {
+func newCommands(mode Mode, paths Paths, workspaceRoot string, allowFallback bool, assertAlive func() error, shells *Shells, approve Approver, env *EnvStore) *Commands {
 	return &Commands{
 		mode: mode, paths: paths, workspaceRoot: workspaceRoot,
 		allowFallback: allowFallback, assertAlive: assertAlive, shells: shells,
-		approve: approve,
+		approve: approve, env: env,
 		jobs: make(map[string]*Job), nextID: 1,
 	}
+}
+
+// roomEnv is the raw room map applied to new processes (one-shot and jobs).
+func (c *Commands) roomEnv() (map[string]string, error) {
+	if c.env == nil {
+		return nil, nil
+	}
+	return c.env.Snapshot()
 }
 
 // Run waits for command completion. Non-zero exit is still a result.
@@ -72,6 +81,8 @@ func (c *Commands) Run(ctx context.Context, command string, opts CommandRunOptio
 		if c.shells == nil {
 			return CommandResult{}, fmt.Errorf("这间房间没有会话级 shell")
 		}
+		// Already-running shells keep the env they were created with.
+		// Later room-env updates apply only to new shells and one-shots.
 		return c.shells.RunIn(ctx, opts.ShellID, command, opts)
 	}
 	if err := AssertApproved(ctx, c.approve, ApprovalRequest{Type: ApprovalRun, Command: command}); err != nil {
@@ -99,8 +110,13 @@ func (c *Commands) Run(ctx context.Context, command string, opts CommandRunOptio
 		defer cancel()
 	}
 
+	room, err := c.roomEnv()
+	if err != nil {
+		return CommandResult{}, err
+	}
 	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
 	cmd.Dir = cwd
+	cmd.Env = MergeEnv(room, "", nil)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	limit := OutputLimit(opts.MaxOutputChars)
@@ -164,8 +180,13 @@ func (c *Commands) Start(ctx context.Context, command string, opts CommandStartO
 	if err != nil {
 		return nil, err
 	}
+	room, err := c.roomEnv()
+	if err != nil {
+		return nil, err
+	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = cwd
+	cmd.Env = MergeEnv(room, "", nil)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	limit := OutputLimit(opts.MaxOutputChars)

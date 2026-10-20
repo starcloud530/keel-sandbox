@@ -19,6 +19,7 @@ type Sandbox struct {
 	Files    *Files
 	Commands *Commands
 	Shells   *Shells
+	Env      *EnvStore
 
 	mu    sync.Mutex
 	alive bool
@@ -65,8 +66,9 @@ func Open(opts CreateOptions) (*Sandbox, error) {
 		}
 		return nil
 	}
-	sb.Shells = newShells(mode, paths, ws, opts.AllowFallback, assertAlive, opts.Approve)
-	sb.Commands = newCommands(mode, paths, ws, opts.AllowFallback, assertAlive, sb.Shells, opts.Approve)
+	sb.Env = newEnvStore(ws)
+	sb.Shells = newShells(mode, paths, ws, opts.AllowFallback, assertAlive, opts.Approve, sb.Env)
+	sb.Commands = newCommands(mode, paths, ws, opts.AllowFallback, assertAlive, sb.Shells, opts.Approve, sb.Env)
 	sb.Files = newFiles(mode, paths, ws, assertAlive, sb.Shells.CwdOf, opts.Approve)
 	return sb, nil
 }
@@ -85,8 +87,17 @@ func (s *Sandbox) Info() Info {
 		Runtime:        s.Runtime,
 		ConfineBackend: ConfineLabel(s.AllowFallback, s.Runtime),
 		Runtimes:       DetectToolRuntimes(),
+		Capabilities:   Capabilities{EnvStore: true},
+		EnvKeyCount:    s.envKeyCount(),
 	}
 	return info
+}
+
+func (s *Sandbox) envKeyCount() int {
+	if s.Env == nil {
+		return 0
+	}
+	return s.Env.Count()
 }
 
 // Kill stops jobs and shells, then closes the room.
