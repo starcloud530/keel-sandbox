@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0 — 2026-10-20
+
+### Added
+- Room-level env store: `GET /env`, `PUT /env`, `PUT /env/{key}`, `DELETE /env/{key}`. Persisted at workspace `.agentos/env.json` (mode `0600`, plaintext). Keys listed in `secrets` are returned as `"***"`.
+- New shells (`POST /shells`, including `init`) and one-shot commands (`POST /commands` without `shellId`, plus `POST /commands/jobs`) inherit that map. Shell `path` / `export` override room keys. `POST /commands` with `shellId` does not re-merge; a running shell keeps the env from create time.
+- `GET /info` adds `capabilities.envStore` and `envKeyCount` (count only, no values).
+
 ## 0.4.0 — 2026-10-14
 
 ### Added

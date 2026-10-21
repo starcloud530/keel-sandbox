@@ -50,17 +50,19 @@ type Shells struct {
 	allowFallback bool
 	assertAlive   func() error
 	approve       Approver
+	env           *EnvStore
 	metaRoot      string
 
-	mu    sync.Mutex
-	live  map[string]*liveShell
-	dead  map[string]shellMeta
+	mu   sync.Mutex
+	live map[string]*liveShell
+	dead map[string]shellMeta
 }
 
-func newShells(mode Mode, paths Paths, workspaceRoot string, allowFallback bool, assertAlive func() error, approve Approver) *Shells {
+func newShells(mode Mode, paths Paths, workspaceRoot string, allowFallback bool, assertAlive func() error, approve Approver, env *EnvStore) *Shells {
 	return &Shells{
 		mode: mode, paths: paths, workspaceRoot: workspaceRoot,
 		allowFallback: allowFallback, assertAlive: assertAlive, approve: approve,
+		env:      env,
 		metaRoot: filepath.Join(workspaceRoot, ShellsMetaDir),
 		live:     make(map[string]*liveShell),
 		dead:     make(map[string]shellMeta),
@@ -188,9 +190,15 @@ func (s *Shells) Create(ctx context.Context, opts ShellCreateOptions) (ShellCrea
 	if err != nil {
 		return ShellCreateResult{}, err
 	}
+	// Room env is applied once, at create. Shell path/export win on conflict.
+	// init runs inside this process, so it (and children it spawns) inherit the merge.
+	room, err := s.roomEnv()
+	if err != nil {
+		return ShellCreateResult{}, err
+	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = cwd
-	cmd.Env = EnvWithPath(meta.Path, meta.Export)
+	cmd.Env = MergeEnv(room, meta.Path, meta.Export)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	stdin, err := cmd.StdinPipe()
@@ -367,7 +375,16 @@ func (s *Shells) List() ([]ShellInfo, error) {
 	return items, nil
 }
 
+// roomEnv is the raw room map. Nil store means no room env.
+func (s *Shells) roomEnv() (map[string]string, error) {
+	if s.env == nil {
+		return nil, nil
+	}
+	return s.env.Snapshot()
+}
+
 // RunIn executes a command inside a persistent shell.
+// The room env is not consulted here: the shell already received it at Create.
 func (s *Shells) RunIn(ctx context.Context, shellID, command string, opts CommandRunOptions) (CommandResult, error) {
 	if err := s.assertAlive(); err != nil {
 		return CommandResult{}, err
