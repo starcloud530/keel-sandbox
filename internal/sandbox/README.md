@@ -1,10 +1,10 @@
 # internal/sandbox
 
-## 职责
+## 1. 职责
 
 一间沙箱房间的服务端实现：模式与路径策略、bubblewrap / seatbelt、文件、一次性命令与后台作业、持久 shell、房间级环境变量、审批，以及语言运行时探测。
 
-## 怎么用
+## 2. 怎么用
 
 入口是 `Open`。HTTP 层只使用 `Sandbox` 上的 `Files`、`Commands`、`Shells`、`Env`，以及 `Info`、`Kill`。
 
@@ -12,7 +12,9 @@
 go test ./internal/sandbox/
 ```
 
-文件分工：
+## 3. 放什么
+
+与「房间里能做什么」直接相关的 Go 代码和同包测试。
 
 | 文件 | 内容 |
 |------|------|
@@ -27,12 +29,8 @@ go test ./internal/sandbox/
 | `runtimes.go` | Python / node / go 探测 |
 | `output.go` | 命令输出截断 |
 
-## 存什么
-
-与「房间里能做什么」直接相关的 Go 代码和同包测试。
-
 运行时数据写在调用方指定的工作区，不在本目录：`.agentos/env.json`（权限 0600，明文）、`.agentos/shells/`、`.agentos/python-runtimes.json`。
 
-## 不存什么
+## 4. 不放什么
 
 HTTP 路由、鉴权、技能 URL 拉取与白名单（在 `internal/server`）。不要把工作区样例、`.agentos` 数据或密钥提交到这里。
