@@ -7,7 +7,7 @@ Keel 兼容的 Agent **沙箱 HTTP 运行时**（Go）。
 支持 **local**（本机进程）与 **docker**（推荐给 Personal Agent）两种部署形态。  
 模式：`workspace-write` / `read-only` / `danger-full-access`；路径策略：`workspace` | `all`。
 
-Linux 优先使用 **bubblewrap**；不可用时可用 `--allow-fallback`（Docker 默认开启，容器本身即隔离边界）。
+Linux 优先使用 **bubblewrap (`bwrap`)**（最小白名单只读挂载 + `--unshare-pid` + `--unshare-net` + 盒外受控出口代理），macOS 开发机使用 **Seatbelt (`sandbox-exec`)**；宿主机 `local` 部署默认 **Fail-Closed**（无可用内核隔离即拒绝启动，除非显式传 `--allow-fallback` 或 `--sandbox-mode danger-full-access`；Docker 容器内默认以容器为隔离边界）。
 
 Kubernetes / AgentOS UI / Oracle 自动 redeploy：**未实现**，见 [NOTES.md](./NOTES.md)。变更见 [CHANGELOG.md](./CHANGELOG.md)。
 
@@ -29,8 +29,8 @@ export KEEL_SANDBOX_API_KEY=dev-secret   # 可选
   --sandbox-mode workspace-write \
   --paths workspace \
   --workspace /tmp/ws \
+  --ro-mount /opt/toolchains \
   --addr :8787 \
-  --allow-fallback \
   --skill-allow-prefix /opt/skills
 ```
 
@@ -116,7 +116,7 @@ docker compose up --build
 
 注入只发生在**新进程**上，顺序是：
 
-1. 服务进程当前环境
+1. 经安全清洗的基础环境（仅保留 `PATH`、`LANG`/`LC_*`、`TERM`、`TZ` 等安全键，设 `HOME=<workspaceRoot>`、`TMPDIR=<workspaceRoot>/.agentos/tmp` 及受控出口代理 `HTTP_PROXY`/`HTTPS_PROXY`；**不透传**宿主机 `KEEL_SANDBOX_API_KEY` 等服务凭据）
 2. 房间 env（覆盖同名）
 3. `POST /shells` 的 `path`（若有，覆盖 `PATH`）
 4. `POST /shells` 的 `export`（同名时覆盖房间 env）
@@ -207,4 +207,4 @@ CHANGELOG.md
 
 ## License
 
-MIT（或按仓库后续声明）
+Apache-2.0（见 [LICENSE](./LICENSE)）

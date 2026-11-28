@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Pure Go `Confiner` abstraction (`bwrap` on Linux, `sandbox-exec` on macOS) with Fail-Closed startup probing.
+- Explicit read-only toolchain mounts via `--ro-mount` / `KEEL_SANDBOX_RO_MOUNTS`, integrated with `DiscoverPythonRuntimes` and exposed on `GET /info`.
+- Host-side controlled HTTP + HTTPS `CONNECT` egress proxy (`EgressProxy`) with SSRF & DNS-rebinding protection and optional `--egress-allow-domain` / `KEEL_SANDBOX_EGRESS_ALLOW_DOMAINS`, plus built-in Linux `--unshare-net` Unix-socket bridge (`__netns-bridge`).
+
+### Changed
+- Replaced coarse `bwrap --ro-bind / /` with minimal system read-only whitelist mounts + `--unshare-pid` / `--unshare-ipc` / `--unshare-uts` / `--unshare-net` + isolated `/tmp`.
+- Hardened macOS Seatbelt profile to deny reading sensitive host credential paths (`~/.ssh`, `~/.aws`, Docker socket, etc.) and restrict outbound traffic to the controlled proxy.
+- Replaced raw `os.Environ()` inheritance in child processes with sanitized base environment (`BuildChildEnv`) so host secrets such as `KEEL_SANDBOX_API_KEY` never enter the sandbox.
+- Enforced process-group cancellation (`cmd.Cancel` + `WaitDelay`) on command timeouts and soft-idle deferral while a persistent shell command is running.
+
 ## 0.5.0 — 2026-10-20
 
 ### Added

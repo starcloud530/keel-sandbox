@@ -44,28 +44,26 @@ type liveShell struct {
 
 // Shells manages persistent bash sessions.
 type Shells struct {
-	mode          Mode
-	paths         Paths
-	workspaceRoot string
-	allowFallback bool
-	assertAlive   func() error
-	approve       Approver
-	env           *EnvStore
-	metaRoot      string
+	exec        *roomExec
+	assertAlive func() error
+	approve     Approver
+	env         *EnvStore
+	metaRoot    string
 
 	mu   sync.Mutex
 	live map[string]*liveShell
 	dead map[string]shellMeta
 }
 
-func newShells(mode Mode, paths Paths, workspaceRoot string, allowFallback bool, assertAlive func() error, approve Approver, env *EnvStore) *Shells {
+func newShells(execCfg *roomExec, assertAlive func() error, approve Approver, env *EnvStore) *Shells {
 	return &Shells{
-		mode: mode, paths: paths, workspaceRoot: workspaceRoot,
-		allowFallback: allowFallback, assertAlive: assertAlive, approve: approve,
-		env:      env,
-		metaRoot: filepath.Join(workspaceRoot, ShellsMetaDir),
-		live:     make(map[string]*liveShell),
-		dead:     make(map[string]shellMeta),
+		exec:        execCfg,
+		assertAlive: assertAlive,
+		approve:     approve,
+		env:         env,
+		metaRoot:    filepath.Join(execCfg.spec.WorkspaceRoot, ShellsMetaDir),
+		live:        make(map[string]*liveShell),
+		dead:        make(map[string]shellMeta),
 	}
 }
 
@@ -95,6 +93,11 @@ func (s *Shells) persist(meta shellMeta) error {
 }
 
 func (s *Shells) touch(shell *liveShell) {
+	shell.mu.Lock()
+	if shell.closed {
+		shell.mu.Unlock()
+		return
+	}
 	shell.meta.LastUsedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	if shell.idleTimer != nil {
 		shell.idleTimer.Stop()
@@ -107,6 +110,7 @@ func (s *Shells) touch(shell *liveShell) {
 		})
 	}
 	meta := shell.meta
+	shell.mu.Unlock()
 	go func() { _ = s.persist(meta) }()
 }
 
@@ -158,7 +162,7 @@ func (s *Shells) Create(ctx context.Context, opts ShellCreateOptions) (ShellCrea
 	if opts.Cwd != "" {
 		cwdPath = opts.Cwd
 	}
-	cwd, err := ResolveSandboxPath(s.paths, s.workspaceRoot, cwdPath)
+	cwd, err := ResolveSandboxPath(s.exec.spec.Paths, s.exec.spec.WorkspaceRoot, cwdPath)
 	if err != nil {
 		return ShellCreateResult{}, err
 	}
@@ -186,7 +190,7 @@ func (s *Shells) Create(ctx context.Context, opts ShellCreateOptions) (ShellCrea
 		meta.Export = copyMap(opts.Export)
 	}
 
-	argv, err := WrapArgv(s.mode, s.workspaceRoot, []string{"/bin/bash", "--noprofile", "--norc"}, s.paths, s.allowFallback)
+	argv, err := s.exec.Wrap([]string{"/bin/bash", "--noprofile", "--norc"})
 	if err != nil {
 		return ShellCreateResult{}, err
 	}
@@ -198,7 +202,7 @@ func (s *Shells) Create(ctx context.Context, opts ShellCreateOptions) (ShellCrea
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = cwd
-	cmd.Env = MergeEnv(room, meta.Path, meta.Export)
+	cmd.Env = s.exec.ChildEnv(room, meta.Path, meta.Export)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	stdin, err := cmd.StdinPipe()
@@ -402,7 +406,7 @@ func (s *Shells) RunIn(ctx context.Context, shellID, command string, opts Comman
 
 	runCommand := command
 	if opts.Cwd != "" {
-		resolved, err := ResolveSandboxPath(s.paths, s.workspaceRoot, opts.Cwd)
+		resolved, err := ResolveSandboxPath(s.exec.spec.Paths, s.exec.spec.WorkspaceRoot, opts.Cwd)
 		if err != nil {
 			return CommandResult{}, err
 		}
@@ -431,6 +435,11 @@ func (s *Shells) runPayload(ctx context.Context, shell *liveShell, command strin
 	if shell.closed {
 		shell.mu.Unlock()
 		return CommandResult{}, fmt.Errorf("shell %s 已不可写", shell.meta.ShellID)
+	}
+	// Pause idle timer while an active command is running (soft idle wait).
+	if shell.idleTimer != nil {
+		shell.idleTimer.Stop()
+		shell.idleTimer = nil
 	}
 	startStdout := shell.stdoutBuf.Len()
 	startStderr := shell.stderrBuf.Len()
@@ -468,9 +477,11 @@ func (s *Shells) runPayload(ctx context.Context, shell *liveShell, command strin
 
 	select {
 	case <-ctx.Done():
+		_ = s.killShell(shell.meta.ShellID)
 		return CommandResult{}, ctx.Err()
 	case r := <-done:
 		if r.err != nil {
+			_ = s.killShell(shell.meta.ShellID)
 			return CommandResult{}, r.err
 		}
 		limit := OutputLimit(opts.MaxOutputChars)

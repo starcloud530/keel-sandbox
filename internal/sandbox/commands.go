@@ -41,26 +41,26 @@ func (j *Job) waitDone() <-chan struct{} {
 
 // Commands runs one-shot and background jobs.
 type Commands struct {
-	mode          Mode
-	paths         Paths
-	workspaceRoot string
-	allowFallback bool
-	assertAlive   func() error
-	shells        *Shells
-	approve       Approver
-	env           *EnvStore
+	exec        *roomExec
+	assertAlive func() error
+	shells      *Shells
+	approve     Approver
+	env         *EnvStore
 
 	mu     sync.Mutex
 	jobs   map[string]*Job
 	nextID int
 }
 
-func newCommands(mode Mode, paths Paths, workspaceRoot string, allowFallback bool, assertAlive func() error, shells *Shells, approve Approver, env *EnvStore) *Commands {
+func newCommands(execCfg *roomExec, assertAlive func() error, shells *Shells, approve Approver, env *EnvStore) *Commands {
 	return &Commands{
-		mode: mode, paths: paths, workspaceRoot: workspaceRoot,
-		allowFallback: allowFallback, assertAlive: assertAlive, shells: shells,
-		approve: approve, env: env,
-		jobs: make(map[string]*Job), nextID: 1,
+		exec:        execCfg,
+		assertAlive: assertAlive,
+		shells:      shells,
+		approve:     approve,
+		env:         env,
+		jobs:        make(map[string]*Job),
+		nextID:      1,
 	}
 }
 
@@ -88,18 +88,16 @@ func (c *Commands) Run(ctx context.Context, command string, opts CommandRunOptio
 	if err := AssertApproved(ctx, c.approve, ApprovalRequest{Type: ApprovalRun, Command: command}); err != nil {
 		return CommandResult{}, err
 	}
-	var cwd string
-	var err error
+	cwdTarget := "."
 	if opts.Cwd != "" {
-		cwd, err = ResolveSandboxPath(c.paths, c.workspaceRoot, opts.Cwd)
-	} else {
-		cwd, err = ResolveSandboxPath(c.paths, c.workspaceRoot, ".")
+		cwdTarget = opts.Cwd
 	}
+	cwd, err := ResolveSandboxPath(c.exec.spec.Paths, c.exec.spec.WorkspaceRoot, cwdTarget)
 	if err != nil {
 		return CommandResult{}, err
 	}
 
-	argv, err := WrapArgv(c.mode, c.workspaceRoot, ShellArgv(command), c.paths, c.allowFallback)
+	argv, err := c.exec.Wrap(ShellArgv(command))
 	if err != nil {
 		return CommandResult{}, err
 	}
@@ -116,8 +114,12 @@ func (c *Commands) Run(ctx context.Context, command string, opts CommandRunOptio
 	}
 	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
 	cmd.Dir = cwd
-	cmd.Env = MergeEnv(room, "", nil)
+	cmd.Env = c.exec.ChildEnv(room, "", nil)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		return killProcessGroup(cmd)
+	}
+	cmd.WaitDelay = 200 * time.Millisecond
 
 	limit := OutputLimit(opts.MaxOutputChars)
 	stdoutBuf := NewOutputBuffer(limit)
@@ -151,6 +153,9 @@ func (c *Commands) Run(ctx context.Context, command string, opts CommandRunOptio
 			if status, ok := ee.Sys().(syscall.WaitStatus); ok && status.Signaled() {
 				res.Signal = status.Signal().String()
 			}
+		} else if runCtx.Err() != nil {
+			_ = killProcessGroup(cmd)
+			return CommandResult{}, runCtx.Err()
 		} else {
 			return CommandResult{}, waitErr
 		}
@@ -166,17 +171,15 @@ func (c *Commands) Start(ctx context.Context, command string, opts CommandStartO
 	if err := AssertApproved(ctx, c.approve, ApprovalRequest{Type: ApprovalStart, Command: command}); err != nil {
 		return nil, err
 	}
-	var cwd string
-	var err error
+	cwdTarget := "."
 	if opts.Cwd != "" {
-		cwd, err = ResolveSandboxPath(c.paths, c.workspaceRoot, opts.Cwd)
-	} else {
-		cwd, err = ResolveSandboxPath(c.paths, c.workspaceRoot, ".")
+		cwdTarget = opts.Cwd
 	}
+	cwd, err := ResolveSandboxPath(c.exec.spec.Paths, c.exec.spec.WorkspaceRoot, cwdTarget)
 	if err != nil {
 		return nil, err
 	}
-	argv, err := WrapArgv(c.mode, c.workspaceRoot, ShellArgv(command), c.paths, c.allowFallback)
+	argv, err := c.exec.Wrap(ShellArgv(command))
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +189,7 @@ func (c *Commands) Start(ctx context.Context, command string, opts CommandStartO
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = cwd
-	cmd.Env = MergeEnv(room, "", nil)
+	cmd.Env = c.exec.ChildEnv(room, "", nil)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	limit := OutputLimit(opts.MaxOutputChars)
@@ -225,7 +228,6 @@ func (c *Commands) Start(ctx context.Context, command string, opts CommandStartO
 		c.mu.Unlock()
 		close(job.done)
 	}()
-	_ = ctx
 	return job, nil
 }
 
@@ -261,11 +263,11 @@ func (w *writerPush) Write(p []byte) (int, error) {
 var _ io.Writer = (*writerPush)(nil)
 
 func killProcessGroup(cmd *exec.Cmd) error {
-	if cmd.Process == nil {
+	if cmd == nil || cmd.Process == nil {
 		return nil
 	}
 	pgid, err := syscall.Getpgid(cmd.Process.Pid)
-	if err == nil {
+	if err == nil && pgid > 0 {
 		_ = syscall.Kill(-pgid, syscall.SIGTERM)
 		time.Sleep(50 * time.Millisecond)
 		_ = syscall.Kill(-pgid, syscall.SIGKILL)

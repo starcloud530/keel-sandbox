@@ -131,18 +131,21 @@ type Info struct {
 	PythonRuntimes []PythonRuntime `json:"pythonRuntimes"`
 	DefaultPython  string          `json:"defaultPython,omitempty"`
 	// Extra fields for operators (non-breaking for Keel clients).
-	Name           string         `json:"name,omitempty"`
-	Version        string         `json:"version,omitempty"`
-	Runtime        string         `json:"runtime,omitempty"` // local | docker
-	ConfineBackend string         `json:"confineBackend,omitempty"`
-	Runtimes       map[string]any `json:"runtimes,omitempty"`
-	Capabilities   Capabilities   `json:"capabilities"`
-	EnvKeyCount    int            `json:"envKeyCount"`
+	Name               string         `json:"name,omitempty"`
+	Version            string         `json:"version,omitempty"`
+	Runtime            string         `json:"runtime,omitempty"` // local | docker
+	ConfineBackend     string         `json:"confineBackend,omitempty"`
+	ReadOnlyMounts     []string       `json:"readOnlyMounts,omitempty"`
+	EgressAllowDomains []string       `json:"egressAllowDomains,omitempty"`
+	Runtimes           map[string]any `json:"runtimes,omitempty"`
+	Capabilities       Capabilities   `json:"capabilities"`
+	EnvKeyCount        int            `json:"envKeyCount"`
 }
 
 // Capabilities is the feature flags block on GET /info.
 type Capabilities struct {
-	EnvStore bool `json:"envStore"`
+	EnvStore    bool `json:"envStore"`
+	EgressProxy bool `json:"egressProxy,omitempty"`
 }
 
 // CreateOptions for opening a sandbox room.
@@ -150,6 +153,12 @@ type CreateOptions struct {
 	WorkspaceRoot string
 	Mode          Mode
 	Paths         Paths
+	// ReadOnlyMounts lists additional host directories mounted read-only inside the sandbox.
+	ReadOnlyMounts []string
+	// EgressAllowDomains restricts outbound hosts via the controlled egress proxy when non-empty.
+	EgressAllowDomains []string
+	// BridgeBin overrides the executable used for Linux __netns-bridge (defaults to os.Executable).
+	BridgeBin string
 	// AllowFallback permits bare process when bubblewrap/seatbelt unavailable.
 	// Docker containers typically set this true (container is the isolation).
 	AllowFallback bool
