@@ -14,6 +14,15 @@ import (
 // to bring up loopback and forward 127.0.0.1:<port> to the host egress Unix socket.
 const NetnsBridgeSubcommand = "__netns-bridge"
 
+var registeredBridgeBin string
+
+// RegisterSelfAsBridgeBin marks the current executable as supporting NetnsBridgeSubcommand.
+func RegisterSelfAsBridgeBin() {
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		registeredBridgeBin = CanonicalPath(exe)
+	}
+}
+
 // RunNetnsBridge executes inside an isolated network namespace:
 //  1. brings up loopback interface "lo" (Linux);
 //  2. listens on 127.0.0.1:0 and forwards connections to unixSock;

@@ -16,6 +16,7 @@ import (
 const version = "0.6.0-dev"
 
 func main() {
+	sandbox.RegisterSelfAsBridgeBin()
 	if len(os.Args) < 2 {
 		printUsage()
 		os.Exit(1)

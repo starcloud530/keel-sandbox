@@ -16,6 +16,7 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == NetnsBridgeSubcommand {
 		os.Exit(RunNetnsBridge(os.Args[2:]))
 	}
+	RegisterSelfAsBridgeBin()
 	os.Exit(m.Run())
 }
 

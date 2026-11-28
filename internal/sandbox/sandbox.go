@@ -121,9 +121,7 @@ func Open(opts CreateOptions) (*Sandbox, error) {
 
 	bridgeBin := strings.TrimSpace(opts.BridgeBin)
 	if bridgeBin == "" && detected == BackendBwrap {
-		if exe, exeErr := os.Executable(); exeErr == nil {
-			bridgeBin = CanonicalPath(exe)
-		}
+		bridgeBin = registeredBridgeBin
 	}
 
 	spec := ConfineSpec{
