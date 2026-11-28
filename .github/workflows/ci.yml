@@ -54,7 +54,7 @@ jobs:
         run: |
           bin="$(go env GOPATH)/bin/staticcheck"
           if [ ! -x "$bin" ]; then
-            go install honnef.co/go/tools/cmd/staticcheck@2026.2.2
+            GOTOOLCHAIN=auto go install honnef.co/go/tools/cmd/staticcheck@2026.2.2
           fi
           "$bin" ./...
 
