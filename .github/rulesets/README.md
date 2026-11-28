@@ -8,31 +8,23 @@
 - 禁止删除默认分支（`deletion`）
 - 仓库 admin 角色可绕过（`bypass_actors` 中的 `RepositoryRole:5`），供紧急止损使用
 
-## 当前状态：未在服务端强制生效（流程软约定）
+## 当前状态：已在服务端强制生效（`enforcement: active`）
 
-本仓库当前为**个人私有仓库 + GitHub Free 套餐**，`GET/POST /repos/starcloud530/keel-sandbox/rulesets` 返回：
+仓库转为公开后，`default.json` 已通过 GitHub Rulesets API 应用至默认分支 `main`（Ruleset ID：`28302567`，状态：`active`）。直接向 `main` 强推、删除默认分支或未通过上述三项必检工作流的普通合并均会被服务端拦截。
 
-```text
-403 Upgrade to GitHub Pro or make this repository public to enable this feature.
-```
-
-因此 `default.json` 当前仅作为目标配置存档，**不会**在 GitHub 服务端自动阻止直接推送或未通过检查的合并。现阶段依赖流程软约定执行：特性分支 → PR → `test` / `Hygiene limits` / `Secret scan` 全绿且经维护者确认后再合入 `main`。
-
-待满足以下任一条件后再启用服务端强制保护：
-
-1. 账户升级 GitHub Pro（个人私有仓库即可启用 rulesets / branch protection）
-2. 仓库转为 public
-
-## 应用与校验命令（具备权限后）
+## 查询与同步命令
 
 ```bash
-gh api -X POST repos/starcloud530/keel-sandbox/rulesets \
-  --input .github/rulesets/default.json
-
+# 查看当前已生效的规则集列表与详情
 gh api repos/starcloud530/keel-sandbox/rulesets
+gh api repos/starcloud530/keel-sandbox/rulesets/28302567
+
+# 更新规则集（修改 default.json 后同步到服务端）
+gh api -X PUT repos/starcloud530/keel-sandbox/rulesets/28302567 \
+  --input .github/rulesets/default.json
 ```
 
 ## 配套说明
 
-- `Settings → Code security`：原生私有仓库 secret scanning、push protection 与 CodeQL 同样受套餐限制未启用；当前密钥防线由 `.github/workflows/secret-scan.yml`（`gitleaks`）、`.github/workflows/hygiene-limits.yml`（`scripts/check-secrets.sh`）与 `.gitignore` 承担（属于推送后 CI 检测与本地检查，不等同服务端 pre-receive 拦截）。
+- `Settings → Code security`：已启用 GitHub 原生 `secret_scanning`、`secret_scanning_push_protection`、Private Vulnerability Reporting 与 Dependabot Vulnerability Alerts；同时保留 `.github/workflows/secret-scan.yml`（`gitleaks`）、`.github/workflows/hygiene-limits.yml`（`scripts/check-secrets.sh`）与 `.gitignore` 作为双重校验防线。
 - 状态检查名与工作流实际汇报名称严格对应：`ci.yml` → `test`，`hygiene-limits.yml` → `Source lines, file size and secret-bearing config`，`secret-scan.yml` → `gitleaks`。

@@ -19,7 +19,7 @@ bash scripts/check-repo-size.sh .
 bash scripts/check-secrets.sh .
 ```
 
-代码维护者：`@starcloud530`。本仓库当前为**个人私有仓库（GitHub Free 套餐）**，GitHub Rulesets、分支保护与原生 `CODEOWNERS` 路由在服务端未生效（详见 [`.github/rulesets/README.md`](.github/rulesets/README.md)）。合并遵循流程软约定：从最新 `main` 切出特性分支 → 提交 PR → 待 `test`、`Source lines, file size and secret-bearing config`、`gitleaks` 全部通过并取得维护者确认后再合入 `main`。
+代码维护者：`@starcloud530`。`main` 分支已启用 GitHub Ruleset 服务端强制保护（详见 [`.github/rulesets/README.md`](.github/rulesets/README.md)）：从最新 `main` 切出特性分支 → 提交 PR → 待 `test`、`Source lines, file size and secret-bearing config`、`gitleaks` 全部通过并取得维护者确认后再合入 `main`（单人维护仓不强制他人自审阻塞，未设 `CODEOWNERS`）。
 
 ## 分支与设计先行（GitHub Flow）
 
@@ -29,7 +29,7 @@ bash scripts/check-secrets.sh .
 - 每个独立任务从 `origin/main` 创建独立工作空间（如 `git worktree`）与短期分支；同一功能迭代复用原分支与原 PR。
 - 功能级改动或会影响隔离边界、API 契约、生命周期语义的修复，遵循**先讨论确认、后正式实现**：
   1. 实施前先明确目标与场景、做与不做的范围、关键取舍（尤其对照 [Issue #7](https://github.com/starcloud530/keel-sandbox/issues/7) 的四道门底线与 [Issue #6](https://github.com/starcloud530/keel-sandbox/issues/6) 能力合同）、风险及验收标准，取得确认后再写实现代码。
-  2. 在平台支持时尽早建立 Draft PR 作为讨论、实现与验证入口（个人私有免费仓若不支持原生 Draft PR，须在正文中如实说明限制，不得靠在标题加 `[Draft]` 冒充不可合并状态，也不得为凑 PR 差异抢跑功能代码）。
+  2. 尽早建立 Draft PR 作为讨论、实现与验证入口（不得靠在普通 PR 标题加 `[Draft]` 冒充不可合并状态，也不得为凑 PR 差异抢跑功能代码）；准备、实现或验证未完成前保持 Draft。
   3. 经确认的阶段结论按要求归档至 PR 评论区，PR 正文仅维护当前有效结论索引、实现偏差与真实测试证据；若出现“先实现、后确认”，必须明确标注为事后补记，不伪造事前共识。
 
 ## 提交与 PR 标题规范（Conventional Commits）
