@@ -1,9 +1,16 @@
 /bin/
 /dist/
 /workspace/
+/runs/
+.repo-bootstrap-backup/
 *.exe
 *.test
 .DS_Store
 .env
+.env.*
+!.env.example
+*.pem
+*.key
 *.swp
 coverage.out
+coverage-*.out

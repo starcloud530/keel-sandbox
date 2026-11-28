@@ -1,0 +1,10 @@
+# Repository-specific path classifications and documented exceptions for
+# scripts/check-source-lines.sh and scripts/check-repo-size.sh.
+# Thresholds stay at skill defaults: impl 400/800, test 800/1500, size 1MB/5MB.
+
+# Container build configuration and declarative GitHub ruleset payloads are not source code.
+exclude Dockerfile
+exclude .github/rulesets/*.json
+
+# Repository hygiene and verification scripts count as implementation source.
+source scripts/*.sh

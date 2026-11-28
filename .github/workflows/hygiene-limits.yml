@@ -1,0 +1,38 @@
+# Source non-blank line caps, 1MB/5MB file size limits, and block on committed
+# secret-bearing local config (.env / private keys). Complements Secret scan
+# (gitleaks) and Go CI jobs; a green check here is not test evidence.
+name: Hygiene limits
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: limits-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  limits:
+    name: Source lines, file size and secret-bearing config
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Source line limits
+        run: bash scripts/check-source-lines.sh .
+
+      - name: File size limits
+        run: bash scripts/check-repo-size.sh .
+
+      - name: Secret-bearing config
+        run: bash scripts/check-secrets.sh .

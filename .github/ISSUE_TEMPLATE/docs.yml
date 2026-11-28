@@ -1,0 +1,48 @@
+# GitHub issue form — documentation
+# https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/configuring-issue-templates-for-your-repository
+name: Documentation
+description: 报告缺失、过期或表述不清的文档说明
+title: "[Docs]: "
+labels: ["documentation"]
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: 问题类型
+      options:
+        - 文档缺失
+        - 表述不清 / 易误解
+        - 与当前代码或契约不一致
+        - 错别字 / 格式问题
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: location
+    attributes:
+      label: 位置（Where）
+      description: 文件路径、章节标题或相关链接。
+      placeholder: 例如 README.md#HTTP-API 或 NOTES.md
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 具体问题
+      description: 期望看到什么说明 vs 当前实际写了什么。
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: 修改建议（可选）
+      description: 建议补充或更正的表述。
+    validations:
+      required: false
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: 我已检索现有 Issue，未发现重复的文档反馈。
+          required: true

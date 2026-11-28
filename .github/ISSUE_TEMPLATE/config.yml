@@ -1,0 +1,8 @@
+# Issue template chooser configuration.
+# Forms: bug_report, feature_request, docs, question (blank issues off).
+# https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/configuring-issue-templates-for-your-repository
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability report
+    url: mailto:starcloud530@users.noreply.github.com
+    about: 请通过邮件私密报告安全或隔离逃逸问题（不要创建公开 Issue），详见 SECURITY.md。
