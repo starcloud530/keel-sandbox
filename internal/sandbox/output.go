@@ -14,7 +14,7 @@ func NewOutputBuffer(limit int) *OutputBuffer {
 	return &OutputBuffer{limit: limit}
 }
 
-func (o *OutputBuffer) Text() string  { return o.text }
+func (o *OutputBuffer) Text() string    { return o.text }
 func (o *OutputBuffer) Truncated() bool { return o.truncated }
 
 func (o *OutputBuffer) Push(chunk string) {

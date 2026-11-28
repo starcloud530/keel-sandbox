@@ -2,7 +2,14 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -11,22 +18,74 @@ jobs:
   test:
     name: test
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version-file: go.mod
           # Module has no third-party deps and no go.sum; the default cache lookup fails.
           cache: false
 
-      - name: Test
-        run: go test ./...
+      - name: Check gofmt
+        run: |
+          unformatted="$(gofmt -l cmd internal)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:"
+            echo "$unformatted"
+            exit 1
+          fi
 
       - name: Vet
         run: go vet ./...
+
+      - name: Cache staticcheck
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/bin/staticcheck
+          key: staticcheck-2026.2.2-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Staticcheck
+        run: |
+          bin="$(go env GOPATH)/bin/staticcheck"
+          if [ ! -x "$bin" ]; then
+            GOTOOLCHAIN=auto go install honnef.co/go/tools/cmd/staticcheck@2026.2.2
+          fi
+          "$bin" ./...
+
+      - name: Test (race + collection guard)
+        run: |
+          set -euo pipefail
+          out="$(mktemp)"
+          go test -race -count=1 -json ./... | tee "$out"
+          python3 - "$out" <<'PY'
+          import json, sys
+          ran = {}
+          failed = []
+          with open(sys.argv[1], encoding="utf-8") as f:
+              for line in f:
+                  ev = json.loads(line)
+                  pkg = ev.get("Package", "")
+                  test = ev.get("Test")
+                  action = ev.get("Action")
+                  if test and action == "pass":
+                      ran[pkg] = ran.get(pkg, 0) + 1
+                  elif action == "fail":
+                      failed.append((pkg, test))
+          required = [
+              "github.com/starcloud530/keel-sandbox/internal/sandbox",
+              "github.com/starcloud530/keel-sandbox/internal/server",
+          ]
+          missing = [p for p in required if ran.get(p, 0) == 0]
+          if failed or missing:
+              raise SystemExit(f"test gate failed: failed={failed}, missing_packages={missing}, ran={ran}")
+          print("Verified package test execution:", ran)
+          PY
 
       - name: Build linux/amd64
         env:

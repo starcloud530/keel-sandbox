@@ -166,7 +166,7 @@ func (c *Commands) Start(ctx context.Context, command string, opts CommandStartO
 	if err := AssertApproved(ctx, c.approve, ApprovalRequest{Type: ApprovalStart, Command: command}); err != nil {
 		return nil, err
 	}
-	cwd := c.workspaceRoot
+	var cwd string
 	var err error
 	if opts.Cwd != "" {
 		cwd, err = ResolveSandboxPath(c.paths, c.workspaceRoot, opts.Cwd)

@@ -290,9 +290,6 @@ func (d envDoc) view() EnvView {
 	if secrets == nil {
 		secrets = []string{}
 	}
-	if vars == nil {
-		vars = map[string]string{}
-	}
 	return EnvView{Vars: vars, Secrets: secrets}
 }
 

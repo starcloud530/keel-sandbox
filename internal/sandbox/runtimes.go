@@ -29,7 +29,7 @@ func listCondaEnvs(condaRoot string) []PythonRuntime {
 	if isExecutable(basePython) {
 		out = append(out, PythonRuntime{
 			Name: "base", Kind: "conda", Python: basePython,
-			Activate: filepath.Join(condaRoot, "bin", "activate"),
+			Activate:  filepath.Join(condaRoot, "bin", "activate"),
 			CondaRoot: condaRoot, Prefix: condaRoot,
 		})
 	}
@@ -52,7 +52,7 @@ func listCondaEnvs(condaRoot string) []PythonRuntime {
 		}
 		out = append(out, PythonRuntime{
 			Name: e.Name(), Kind: "conda", Python: python,
-			Activate: filepath.Join(condaRoot, "bin", "activate"),
+			Activate:  filepath.Join(condaRoot, "bin", "activate"),
 			CondaRoot: condaRoot, Prefix: prefix,
 		})
 	}
@@ -68,7 +68,7 @@ func listWorkspaceVenv(workspaceRoot string) []PythonRuntime {
 	return []PythonRuntime{{
 		Name: ".venv", Kind: "venv", Python: python,
 		Activate: filepath.Join(prefix, "bin", "activate"),
-		Prefix: prefix,
+		Prefix:   prefix,
 	}}
 }
 

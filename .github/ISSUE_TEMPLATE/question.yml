@@ -1,0 +1,38 @@
+# GitHub issue form — question
+# https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/configuring-issue-templates-for-your-repository
+name: Question
+description: 咨询使用方式、契约语义或架构设计问题
+title: "[Question]: "
+labels: ["question"]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: 问题（Question）
+      description: 你正在尝试完成什么，哪一部分不明确？
+      placeholder: 我在尝试 …，不确定 …
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: 上下文（Context）
+      description: 运行模式、相关配置、已阅读的文档或关联 Issue。
+    validations:
+      required: false
+  - type: textarea
+    id: tried
+    attributes:
+      label: 已尝试的做法（可选）
+      description: 已执行的命令或排查结果。
+    validations:
+      required: false
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: 我已查阅 README / NOTES 与现有 Issue。
+          required: true
+        - label: 这不是缺陷报告或新功能需求（请使用对应表单）。
+          required: true

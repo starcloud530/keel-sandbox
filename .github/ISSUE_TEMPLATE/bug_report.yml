@@ -1,0 +1,94 @@
+# GitHub issue form — bug report
+# https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/configuring-issue-templates-for-your-repository
+name: Bug report
+description: 报告可复现的功能或行为缺陷
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈缺陷。若涉及未修复的沙箱逃逸、越权读写、SSRF 或凭据泄露等安全问题，请**不要**使用此表单公开提交，请按 `SECURITY.md` 私下联系维护者。
+  - type: textarea
+    id: summary
+    attributes:
+      label: 现象摘要（Summary）
+      description: 实际发生了什么？请描述观察到的结果，而非未经证实的原因猜测。
+      placeholder: 简明描述异常现象。
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤（Steps to reproduce）
+      description: 最小复现步骤、触发条件与出现频率；若属偶发或尚未稳定复现请如实注明。
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 运行环境（Environment）
+      description: 操作系统、运行模式（local / docker）、/info.confineBackend、Go/镜像版本或提交 SHA。
+      placeholder: |
+        - OS / Arch:
+        - Runtime (local / docker):
+        - confineBackend:
+        - Commit / Image:
+    validations:
+      required: true
+  - type: textarea
+    id: expected_behavior
+    attributes:
+      label: 预期行为与依据（Expected behavior and basis）
+      description: 正确行为应该是什么？引用对应的 README、API 合同或需求 Issue（如未知请标待确认）。
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: 影响范围（Impact）
+      description: 受影响的接口/场景、频率及是否有可行绕过方式；切勿粘贴真实密钥或敏感数据。
+    validations:
+      required: true
+  - type: dropdown
+    id: priority_suggestion
+    attributes:
+      label: 建议处理优先级（由维护者确认）
+      description: 优先级表示排期顺序，不等同于严重程度。
+      options:
+        - Untriaged / 待分诊
+        - P0 - 立即响应止损
+        - P1 - 尽快安排处理
+        - P2 - 正常周期排期
+        - P3 - 有余力时处理
+        - P4 - 留待后续考虑
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志或输出（可选）
+      description: 请先脱敏 API Key 与私密路径。
+      render: shell
+    validations:
+      required: false
+  - type: textarea
+    id: investigation
+    attributes:
+      label: 初步排查或代码位置（可选）
+      description: 报告人无需查源码；若已知，请注明“推测 / 已证实”及依据（文件、符号、提交 SHA）。
+    validations:
+      required: false
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: 我已检索现有 Issue，未发现重复项。
+          required: true
+        - label: 提交内容已脱敏，不包含真实密钥或未修复安全漏洞细节。
+          required: true
