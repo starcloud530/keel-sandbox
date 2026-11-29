@@ -12,19 +12,29 @@ import (
 	"time"
 )
 
-func TestBuildSystemdRunArgsAndWrap(t *testing.T) {
+func TestRoomSliceHierarchyAndBuildSystemdRunArgs(t *testing.T) {
+	slice := RoomSliceName("room-abc-123")
+	if slice != "keel_sandbox-r_room_abc_123.slice" {
+		t.Fatalf("unexpected RoomSliceName: %q", slice)
+	}
+	// systemd.slice(5): child of keel_sandbox.slice MUST contain exactly one '-' separator.
+	if strings.Count(slice, "-") != 1 {
+		t.Fatalf("RoomSliceName %q must contain exactly 1 dash for systemd slice hierarchy", slice)
+	}
+
 	quota := QuotaSpec{
 		MemoryMaxBytes:  512 * 1024 * 1024,
 		CPUQuotaPercent: 100,
 		TasksMax:        128,
 	}
-	got := BuildSystemdRunArgs(CgroupModeSystemdUser, "keel-room-abc-1", quota, []string{"/usr/bin/bwrap", "--unshare-pid", "/bin/true"})
+	got := BuildSystemdRunArgs(CgroupModeSystemdUser, slice, "keel_exec_roomabc123_1", quota, []string{"/usr/bin/bwrap", "--unshare-pid", "/bin/true"})
 	want := []string{
 		"--user",
 		"--scope",
 		"--quiet",
 		"--collect",
-		"--unit=keel-room-abc-1",
+		"--slice=keel_sandbox-r_room_abc_123.slice",
+		"--unit=keel_exec_roomabc123_1",
 		"-p", "MemoryMax=536870912",
 		"-p", "MemorySwapMax=0",
 		"-p", "CPUQuota=100%",
@@ -51,6 +61,9 @@ func TestBuildSystemdRunArgsAndWrap(t *testing.T) {
 	joined := strings.Join(w1, " ")
 	if strings.Contains(joined, "--user") {
 		t.Fatalf("system mode should not pass --user: %s", joined)
+	}
+	if !strings.Contains(joined, "--slice=keel_sandbox-r_room_42.slice") {
+		t.Fatalf("expected shared room slice flag in %s", joined)
 	}
 }
 
@@ -132,24 +145,46 @@ func TestExecGateBoundsConcurrencyAndRejectsOnTimeout(t *testing.T) {
 	}
 }
 
-func TestRoomSlotSerializesSameRoom(t *testing.T) {
-	slot := NewRoomSlot()
-	rel, err := slot.Acquire(context.Background(), 0)
+func TestRoomFgAndBgSlotsDecoupled(t *testing.T) {
+	fgSlot := NewRoomSlot() // DefaultRoomFgConcurrency = 2
+	r1, err := fgSlot.Acquire(context.Background(), 0)
 	if err != nil {
-		t.Fatalf("first Acquire failed: %v", err)
+		t.Fatalf("first fg Acquire failed: %v", err)
 	}
-	if _, err := slot.Acquire(context.Background(), 0); err == nil {
-		t.Fatal("expected second immediate Acquire on same RoomSlot to fail")
+	r2, err := fgSlot.Acquire(context.Background(), 0)
+	if err != nil {
+		t.Fatalf("second fg Acquire failed (cap=2): %v", err)
+	}
+	if _, err := fgSlot.Acquire(context.Background(), 0); err == nil {
+		t.Fatal("expected third immediate fg Acquire on cap=2 RoomSlot to fail")
 	} else {
 		var be *BusyError
 		if !errors.As(err, &be) || be.Code != "room_busy" {
 			t.Fatalf("expected room_busy, got %#v", err)
 		}
 	}
-	rel()
-	rel2, err := slot.Acquire(context.Background(), 0)
+	r1()
+	r2()
+
+	// Background slots fail-fast by default (-1 -> defWait=0) with distinct error codes.
+	bgRoom := NewRoomBgSlot(2)
+	bgHost := NewBgGate(2)
+	b1, err := AcquireRoomAndHostSlots(context.Background(), bgRoom, bgHost, -1)
 	if err != nil {
-		t.Fatalf("Acquire after release failed: %v", err)
+		t.Fatalf("bg 1 failed: %v", err)
 	}
-	rel2()
+	b2, err := AcquireRoomAndHostSlots(context.Background(), bgRoom, bgHost, -1)
+	if err != nil {
+		t.Fatalf("bg 2 failed: %v", err)
+	}
+	if _, err := AcquireRoomAndHostSlots(context.Background(), bgRoom, bgHost, -1); err == nil {
+		t.Fatal("expected 3rd bg slot to fail fast")
+	} else {
+		var be *BusyError
+		if !errors.As(err, &be) || be.Code != "room_bg_busy" {
+			t.Fatalf("expected room_bg_busy, got %#v", err)
+		}
+	}
+	b1()
+	b2()
 }

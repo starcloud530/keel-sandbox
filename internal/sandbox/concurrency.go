@@ -7,31 +7,58 @@ import (
 )
 
 const (
-	// DefaultMaxActiveExec bounds simultaneous heavy command executions on a 2-core host.
-	DefaultMaxActiveExec = 4
-	// DefaultQueueTimeout is the default max wait time when waiting on room or host execution slots.
+	// DefaultRoomFgConcurrency allows a primary foreground command plus a quick inspection/status command in the same room.
+	DefaultRoomFgConcurrency = 2
+	// DefaultMaxActiveExec bounds simultaneous foreground command executions across all rooms on the host.
+	DefaultMaxActiveExec = 8
+	// DefaultMaxBgPerRoom bounds concurrent long-running background tasks within a single tenant room.
+	DefaultMaxBgPerRoom = 3
+	// DefaultMaxActiveBg bounds total concurrent background tasks across all tenant rooms on the host.
+	DefaultMaxActiveBg = 12
+	// DefaultQueueTimeout is the default max wait time when waiting on foreground execution slots.
 	DefaultQueueTimeout = 30 * time.Second
 )
 
-// BusyError signals that either the room execution slot or the global execution gate timed out waiting.
+// BusyError signals that either a room slot or a host-wide execution gate rejected or timed out waiting.
 type BusyError struct {
-	Code    string // "busy" | "room_busy"
+	Code    string // "busy" | "room_busy" | "bg_busy" | "room_bg_busy"
 	Message string
 }
 
 func (e *BusyError) Error() string { return e.Message }
 
-// ExecGate is a host-wide bounded semaphore limiting concurrent active command executions across all rooms.
+// ExecGate is a bounded semaphore limiting concurrent executions across rooms.
 type ExecGate struct {
-	sem chan struct{}
+	sem     chan struct{}
+	code    string
+	label   string
+	defWait time.Duration
 }
 
-// NewExecGate creates a host-wide execution gate. maxActive <= 0 disables the limit.
+// NewExecGate creates a host-wide foreground execution gate. maxActive <= 0 disables the limit.
 func NewExecGate(maxActive int) *ExecGate {
 	if maxActive <= 0 {
 		return nil
 	}
-	return &ExecGate{sem: make(chan struct{}, maxActive)}
+	return &ExecGate{
+		sem:     make(chan struct{}, maxActive),
+		code:    "busy",
+		label:   "沙箱全局前台执行并发已满",
+		defWait: DefaultQueueTimeout,
+	}
+}
+
+// NewBgGate creates a host-wide background task gate. maxBg <= 0 disables the limit.
+func NewBgGate(maxBg int) *ExecGate {
+	if maxBg <= 0 {
+		return nil
+	}
+	return &ExecGate{
+		sem:     make(chan struct{}, maxBg),
+		code:    "bg_busy",
+		label:   "宿主机全局后台任务槽位已满",
+		defWait: 0, // fail-fast by default when background pool is full
+	}
 }
 
 // MaxActive returns configured capacity (0 means unlimited).
@@ -50,35 +77,71 @@ func (g *ExecGate) ActiveCount() int {
 	return len(g.sem)
 }
 
-// Acquire waits for a host execution slot up to queueTimeout (if >= 0) or ctx cancellation.
-// Passing queueTimeout == 0 performs a non-blocking try-acquire; queueTimeout < 0 uses DefaultQueueTimeout.
+// Acquire waits for a gate slot up to queueTimeout (if >= 0) or g.defWait (if < 0).
 func (g *ExecGate) Acquire(ctx context.Context, queueTimeout time.Duration) (func(), error) {
 	if g == nil {
 		return func() {}, nil
 	}
-	return acquireChanSlot(ctx, g.sem, queueTimeout, "busy", fmt.Sprintf("沙箱全局执行并发已满（上限 %d）", cap(g.sem)))
+	wait := queueTimeout
+	if wait < 0 {
+		wait = g.defWait
+	}
+	msg := fmt.Sprintf("%s（上限 %d）", g.label, cap(g.sem))
+	return acquireChanSlot(ctx, g.sem, wait, g.code, msg)
 }
 
-// RoomSlot enforces at most one active foreground execution per room to protect workspace consistency (#6).
+// RoomSlot enforces per-room foreground or background concurrency limits.
 type RoomSlot struct {
-	sem chan struct{}
+	sem     chan struct{}
+	code    string
+	msg     string
+	defWait time.Duration
 }
 
-// NewRoomSlot creates a per-room single-concurrency execution slot.
+// NewRoomSlot creates a per-room foreground slot with DefaultRoomFgConcurrency (2).
 func NewRoomSlot() *RoomSlot {
-	return &RoomSlot{sem: make(chan struct{}, 1)}
+	return NewRoomSlotCap(DefaultRoomFgConcurrency)
 }
 
-// Acquire waits for the per-room slot. Always acquire RoomSlot BEFORE ExecGate to prevent deadlocks.
+// NewRoomSlotCap creates a per-room foreground slot with explicit capacity.
+func NewRoomSlotCap(maxFg int) *RoomSlot {
+	if maxFg <= 0 {
+		maxFg = DefaultRoomFgConcurrency
+	}
+	return &RoomSlot{
+		sem:     make(chan struct{}, maxFg),
+		code:    "room_busy",
+		msg:     fmt.Sprintf("当前房间前台并发已满（上限 %d）", maxFg),
+		defWait: DefaultQueueTimeout,
+	}
+}
+
+// NewRoomBgSlot creates a per-room background task slot (default fail-fast when full).
+func NewRoomBgSlot(maxBg int) *RoomSlot {
+	if maxBg <= 0 {
+		maxBg = DefaultMaxBgPerRoom
+	}
+	return &RoomSlot{
+		sem:     make(chan struct{}, maxBg),
+		code:    "room_bg_busy",
+		msg:     fmt.Sprintf("当前房间后台任务数已达上限 %d", maxBg),
+		defWait: 0,
+	}
+}
+
+// Acquire waits for the per-room slot. Always acquire RoomSlot BEFORE host ExecGate to prevent deadlocks.
 func (s *RoomSlot) Acquire(ctx context.Context, queueTimeout time.Duration) (func(), error) {
 	if s == nil {
 		return func() {}, nil
 	}
-	return acquireChanSlot(ctx, s.sem, queueTimeout, "room_busy", "当前房间已有活动执行在进行中")
+	wait := queueTimeout
+	if wait < 0 {
+		wait = s.defWait
+	}
+	return acquireChanSlot(ctx, s.sem, wait, s.code, s.msg)
 }
 
 func acquireChanSlot(ctx context.Context, sem chan struct{}, queueTimeout time.Duration, code, busyMsg string) (func(), error) {
-	// Fast path: non-blocking acquire if immediately free and ctx not already cancelled.
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -94,11 +157,8 @@ func acquireChanSlot(ctx context.Context, sem chan struct{}, queueTimeout time.D
 	default:
 	}
 
-	if queueTimeout == 0 {
+	if queueTimeout <= 0 {
 		return nil, &BusyError{Code: code, Message: busyMsg}
-	}
-	if queueTimeout < 0 {
-		queueTimeout = DefaultQueueTimeout
 	}
 
 	timer := time.NewTimer(queueTimeout)
@@ -120,7 +180,7 @@ func acquireChanSlot(ctx context.Context, sem chan struct{}, queueTimeout time.D
 	}
 }
 
-// AcquireRoomAndHostSlots acquires the per-room slot first and then the host-wide ExecGate.
+// AcquireRoomAndHostSlots acquires a per-room slot first and then a host-wide gate in strict lock order.
 func AcquireRoomAndHostSlots(ctx context.Context, roomSlot *RoomSlot, hostGate *ExecGate, queueTimeout time.Duration) (func(), error) {
 	relRoom, err := roomSlot.Acquire(ctx, queueTimeout)
 	if err != nil {

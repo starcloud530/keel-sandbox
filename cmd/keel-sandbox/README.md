@@ -16,7 +16,7 @@ go run ./cmd/keel-sandbox serve \
   --allow-fallback
 ```
 
-常用开关：`--rooms-root`（多租户房间池根目录，须与 `--workspace` 互不嵌套）、`--max-rooms`、`--max-active-exec`、`--room-ttl`、`--room-idle-timeout`、`--room-memory-max-mb`、`--room-cpu-quota`、`--room-tasks-max`、`--require-cgroup`、`--ro-mount`（可重复，只读共享宿主机工具链）、`--egress-allow-domain`（可重复，限制出网域名白名单）、`--skill-allow-prefix`（可重复）、`--auto-approve`、`--approve-webhook`。对应环境变量支持 `KEEL_SANDBOX_*`。API 密钥来自 `KEEL_SANDBOX_API_KEY`，未设置时回退到 `AGENTOS_SANDBOX_API_KEY`。宿主机默认 Fail-Closed；仅在容器内运行 `--runtime docker` 或显式传 `--allow-fallback` 时允许无内核隔离降级。
+常用开关：`--rooms-root`（多租户房间池根目录，须与 `--workspace` 互不嵌套）、`--vault-dir`（默认房间盒外机密 Vault 目录）、`--max-rooms`、`--room-fg-concurrency`、`--max-active-exec`、`--max-bg-per-room`、`--max-active-bg`、`--room-ttl`、`--room-idle-timeout`、`--total-memory-max-mb`、`--room-memory-max-mb`、`--room-cpu-quota`、`--room-tasks-max`、`--require-cgroup`、`--ro-mount`（可重复，只读共享宿主机工具链）、`--egress-allow-domain`（可重复，限制出网域名白名单）、`--skill-allow-prefix`（可重复）、`--auto-approve`、`--approve-webhook`。对应环境变量支持 `KEEL_SANDBOX_*`。API 密钥来自 `KEEL_SANDBOX_API_KEY`，未设置时回退到 `AGENTOS_SANDBOX_API_KEY`。宿主机默认 Fail-Closed；仅在容器内运行 `--runtime docker` 或显式传 `--allow-fallback` 时允许无内核隔离降级。
 
 ## 3. 放什么
 

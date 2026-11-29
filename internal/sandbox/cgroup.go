@@ -8,20 +8,27 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
 
 const (
-	// DefaultRoomMemoryMaxBytes caps per-room RSS+cache at 768 MiB on a 10.6 GiB host.
+	// PoolSliceName is the top-level systemd slice bounding total memory across ALL tenant sandboxes.
+	// Note: no dash '-' is used so child room slices named "keel_sandbox-<room>.slice" nest directly beneath it per systemd.slice(5).
+	PoolSliceName = "keel_sandbox.slice"
+	// DefaultTotalMemoryMaxBytes caps combined memory across all tenant sandboxes at 6 GiB on a 10.6 GiB host,
+	// guaranteeing >= 4.6 GiB headroom for the host OS and co-located AgentOS.
+	DefaultTotalMemoryMaxBytes int64 = 6144 * 1024 * 1024
+	// DefaultRoomMemoryMaxBytes caps per-room total RSS+cache (foreground + background + shells combined) at 768 MiB.
 	DefaultRoomMemoryMaxBytes int64 = 768 * 1024 * 1024
-	// DefaultRoomCPUQuotaPercent caps per-room CPU at 100% (1 core on a 2-core host).
+	// DefaultRoomCPUQuotaPercent caps per-room combined CPU at 100% (1 core on a 2-core host).
 	DefaultRoomCPUQuotaPercent int = 100
-	// DefaultRoomTasksMax caps per-room tasks/threads to block fork bombs.
+	// DefaultRoomTasksMax caps per-room combined tasks/threads to block fork bombs.
 	DefaultRoomTasksMax int = 256
 )
 
-// QuotaSpec defines per-room Linux cgroup v2 resource ceilings.
+// QuotaSpec defines per-room Linux cgroup v2 resource ceilings shared across all foreground & background processes in the room.
 type QuotaSpec struct {
 	MemoryMaxBytes  int64 `json:"memoryMaxBytes,omitempty"`
 	CPUQuotaPercent int   `json:"cpuQuotaPercent,omitempty"`
@@ -52,7 +59,7 @@ func (q QuotaSpec) Normalize(base QuotaSpec) QuotaSpec {
 	return out
 }
 
-// CgroupMode identifies how cgroup v2 scopes are launched on Linux.
+// CgroupMode identifies how cgroup v2 scopes and slices are managed on Linux.
 type CgroupMode string
 
 const (
@@ -61,15 +68,17 @@ const (
 	CgroupModeSystemdSystem CgroupMode = "systemd-system"
 )
 
-// CgroupRunner wraps room commands in transient systemd cgroup v2 scopes when available.
+// CgroupRunner places all foreground commands, background jobs, and persistent shells of a room
+// inside a shared per-room systemd slice beneath PoolSliceName.
 type CgroupRunner struct {
-	mode       CgroupMode
-	systemdRun string
-	systemctl  string
-	seq        atomic.Uint64
+	mode             CgroupMode
+	systemdRun       string
+	systemctl        string
+	seq              atomic.Uint64
+	configuredSlices sync.Map // map[string]struct{}
 }
 
-// ProbeCgroupRunner detects Linux cgroup v2 + systemd-run transient scope support.
+// ProbeCgroupRunner detects Linux cgroup v2 + systemd-run transient scope/slice support.
 // When require is true and cgroup v2 scopes cannot be created, it returns a Fail-Closed error.
 func ProbeCgroupRunner(require bool) (*CgroupRunner, error) {
 	if runtime.GOOS != "linux" {
@@ -111,8 +120,9 @@ func ProbeCgroupRunner(require bool) (*CgroupRunner, error) {
 			systemdRun: systemdRun,
 			systemctl:  systemctl,
 		}
-		probeUnit := fmt.Sprintf("keel-probe-%d-%d", os.Getpid(), time.Now().UnixNano())
-		args := BuildSystemdRunArgs(candidate, probeUnit, QuotaSpec{
+		probeSlice := RoomSliceName(fmt.Sprintf("probe_%d", os.Getpid()))
+		probeUnit := fmt.Sprintf("keel_probe_%d_%d", os.Getpid(), time.Now().UnixNano())
+		args := BuildSystemdRunArgs(candidate, probeSlice, probeUnit, QuotaSpec{
 			MemoryMaxBytes:  64 * 1024 * 1024,
 			CPUQuotaPercent: 100,
 			TasksMax:        32,
@@ -121,6 +131,7 @@ func ProbeCgroupRunner(require bool) (*CgroupRunner, error) {
 		out, runErr := exec.CommandContext(ctx, systemdRun, args...).CombinedOutput()
 		cancel()
 		if runErr == nil {
+			r.KillRoomScopes(fmt.Sprintf("probe_%d", os.Getpid()))
 			return r, nil
 		}
 		lastErr = fmt.Errorf("%s 探针失败 (%v): %s", candidate, runErr, strings.TrimSpace(string(out)))
@@ -141,7 +152,7 @@ func NewStaticCgroupRunner(mode CgroupMode, systemdRunBin, systemctlBin string) 
 	}
 }
 
-// Available reports whether transient cgroup v2 scopes are active.
+// Available reports whether transient cgroup v2 slices/scopes are active.
 func (r *CgroupRunner) Available() bool {
 	return r != nil && r.mode != CgroupModeNone && r.systemdRun != ""
 }
@@ -154,40 +165,95 @@ func (r *CgroupRunner) Mode() CgroupMode {
 	return r.mode
 }
 
-// Wrap prefixes argv with systemd-run transient scope limits when cgroup v2 is available.
+// ConfigurePoolSlice applies a host-wide total memory ceiling to PoolSliceName ("keel_sandbox.slice").
+func (r *CgroupRunner) ConfigurePoolSlice(totalMemoryMaxBytes int64) {
+	if !r.Available() || r.systemctl == "" || totalMemoryMaxBytes <= 0 {
+		return
+	}
+	args := r.systemctlBaseArgs()
+	args = append(args,
+		"set-property", "--runtime", PoolSliceName,
+		"MemoryMax="+strconv.FormatInt(totalMemoryMaxBytes, 10),
+		"MemorySwapMax=0",
+	)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = exec.CommandContext(ctx, r.systemctl, args...).Run()
+}
+
+// EnsureRoomSlice configures shared cgroup v2 ceilings on the per-room parent slice once per room lifecycle
+// so foreground commands, background jobs, and persistent shells share a single 768 MiB / 1-core / 256-task budget.
+func (r *CgroupRunner) EnsureRoomSlice(roomID string, quota QuotaSpec) {
+	if !r.Available() || r.systemctl == "" || roomID == "" {
+		return
+	}
+	slice := RoomSliceName(roomID)
+	if _, loaded := r.configuredSlices.LoadOrStore(slice, struct{}{}); loaded {
+		return
+	}
+	args := r.systemctlBaseArgs()
+	args = append(args, "set-property", "--runtime", slice)
+	if quota.MemoryMaxBytes > 0 {
+		args = append(args, "MemoryMax="+strconv.FormatInt(quota.MemoryMaxBytes, 10), "MemorySwapMax=0")
+	}
+	if quota.CPUQuotaPercent > 0 {
+		args = append(args, fmt.Sprintf("CPUQuota=%d%%", quota.CPUQuotaPercent))
+	}
+	if quota.TasksMax > 0 {
+		args = append(args, fmt.Sprintf("TasksMax=%d", quota.TasksMax))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = exec.CommandContext(ctx, r.systemctl, args...).Run()
+}
+
+// Wrap places argv inside a transient scope under the room's shared parent slice.
 func (r *CgroupRunner) Wrap(roomID string, quota QuotaSpec, argv []string) []string {
 	if !r.Available() || len(argv) == 0 {
 		return argv
 	}
+	r.EnsureRoomSlice(roomID, quota)
 	n := r.seq.Add(1)
-	safeID := sanitizeUnitToken(roomID)
-	unit := fmt.Sprintf("keel-room-%s-%d", safeID, n)
-	args := BuildSystemdRunArgs(r.mode, unit, quota, argv)
+	noDashID := sanitizeNoDashToken(roomID)
+	slice := RoomSliceName(roomID)
+	unit := fmt.Sprintf("keel_exec_%s_%d", noDashID, n)
+	args := BuildSystemdRunArgs(r.mode, slice, unit, quota, argv)
 	out := make([]string, 0, 1+len(args))
 	out = append(out, r.systemdRun)
 	out = append(out, args...)
 	return out
 }
 
-// KillRoomScopes stops any lingering transient scopes matching keel-room-<roomID>-*.scope.
+// KillRoomScopes stops the entire per-room parent slice (reaping all foreground, background, and shell scopes).
 func (r *CgroupRunner) KillRoomScopes(roomID string) {
 	if r == nil || r.mode == CgroupModeNone || r.systemctl == "" || roomID == "" {
 		return
 	}
-	pattern := fmt.Sprintf("keel-room-%s-*.scope", sanitizeUnitToken(roomID))
-	args := make([]string, 0, 4)
-	if r.mode == CgroupModeSystemdUser {
-		args = append(args, "--user")
-	}
-	args = append(args, "stop", pattern)
+	slice := RoomSliceName(roomID)
+	r.configuredSlices.Delete(slice)
+	scopeGlob := fmt.Sprintf("keel_exec_%s_*.scope", sanitizeNoDashToken(roomID))
+	args := r.systemctlBaseArgs()
+	args = append(args, "stop", slice, scopeGlob)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	_ = exec.CommandContext(ctx, r.systemctl, args...).Run()
 }
 
+func (r *CgroupRunner) systemctlBaseArgs() []string {
+	if r.mode == CgroupModeSystemdUser {
+		return []string{"--user"}
+	}
+	return nil
+}
+
+// RoomSliceName builds a valid child slice name ("keel_sandbox-r_<id>.slice") directly under PoolSliceName.
+func RoomSliceName(roomID string) string {
+	return "keel_sandbox-r_" + sanitizeNoDashToken(roomID) + ".slice"
+}
+
 // BuildSystemdRunArgs constructs the argument slice passed to systemd-run (excluding argv[0] "systemd-run").
-func BuildSystemdRunArgs(mode CgroupMode, unitName string, quota QuotaSpec, innerArgv []string) []string {
-	args := make([]string, 0, 16+len(innerArgv))
+func BuildSystemdRunArgs(mode CgroupMode, sliceName, unitName string, quota QuotaSpec, innerArgv []string) []string {
+	args := make([]string, 0, 18+len(innerArgv))
 	if mode == CgroupModeSystemdUser {
 		args = append(args, "--user")
 	}
@@ -195,8 +261,11 @@ func BuildSystemdRunArgs(mode CgroupMode, unitName string, quota QuotaSpec, inne
 		"--scope",
 		"--quiet",
 		"--collect",
-		"--unit="+unitName,
 	)
+	if sliceName != "" {
+		args = append(args, "--slice="+sliceName)
+	}
+	args = append(args, "--unit="+unitName)
 	if quota.MemoryMaxBytes > 0 {
 		args = append(args, "-p", "MemoryMax="+strconv.FormatInt(quota.MemoryMaxBytes, 10))
 		args = append(args, "-p", "MemorySwapMax=0")
@@ -212,22 +281,21 @@ func BuildSystemdRunArgs(mode CgroupMode, unitName string, quota QuotaSpec, inne
 	return args
 }
 
-func sanitizeUnitToken(raw string) string {
+func sanitizeNoDashToken(raw string) string {
 	var b strings.Builder
 	for _, ch := range raw {
-		switch {
-		case (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-':
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') {
 			b.WriteRune(ch)
-		default:
+		} else {
 			b.WriteByte('_')
 		}
 	}
-	s := b.String()
+	s := strings.Trim(b.String(), "_")
 	if s == "" {
 		return "default"
 	}
-	if len(s) > 48 {
-		return s[:48]
+	if len(s) > 40 {
+		return s[:40]
 	}
 	return s
 }

@@ -12,16 +12,18 @@ import (
 
 // roomExec bundles confinement, cgroup v2 quotas, concurrency slots, and sanitized child env for a Sandbox room.
 type roomExec struct {
-	roomID   string
-	spec     ConfineSpec
-	confiner Confiner
-	quota    QuotaSpec
-	cgroup   *CgroupRunner
-	roomSlot *RoomSlot
-	hostGate *ExecGate
-	creds    *CredentialStore
-	tmpDir   string
-	proxyURL string // non-empty when host TCP proxy is used directly (Seatbelt / fallback)
+	roomID     string
+	spec       ConfineSpec
+	confiner   Confiner
+	quota      QuotaSpec
+	cgroup     *CgroupRunner
+	roomSlot   *RoomSlot
+	roomBgSlot *RoomSlot
+	hostGate   *ExecGate
+	hostBgGate *ExecGate
+	creds      *CredentialStore
+	tmpDir     string
+	proxyURL   string // non-empty when host TCP proxy is used directly (Seatbelt / fallback)
 }
 
 func (r *roomExec) Wrap(argv []string) ([]string, error) {
@@ -41,6 +43,14 @@ func (r *roomExec) AcquireSlots(ctx context.Context, queueTimeout *time.Duration
 		qt = *queueTimeout
 	}
 	return AcquireRoomAndHostSlots(ctx, r.roomSlot, r.hostGate, qt)
+}
+
+func (r *roomExec) AcquireBgSlots(ctx context.Context, queueTimeout *time.Duration) (func(), error) {
+	qt := time.Duration(-1)
+	if queueTimeout != nil {
+		qt = *queueTimeout
+	}
+	return AcquireRoomAndHostSlots(ctx, r.roomBgSlot, r.hostBgGate, qt)
 }
 
 func (r *roomExec) ChildEnv(room map[string]string, pathOverride string, export map[string]string) []string {
@@ -83,6 +93,7 @@ type Sandbox struct {
 	confiner     Confiner
 	cgroup       *CgroupRunner
 	egress       *EgressProxy
+	execCfg      *roomExec
 	tempVaultDir string
 
 	mu    sync.Mutex
@@ -225,16 +236,18 @@ func Open(opts CreateOptions) (*Sandbox, error) {
 	}
 
 	execCfg := &roomExec{
-		roomID:   roomID,
-		spec:     spec,
-		confiner: confiner,
-		quota:    quota,
-		cgroup:   opts.Cgroup,
-		roomSlot: NewRoomSlot(),
-		hostGate: opts.HostGate,
-		creds:    credStore,
-		tmpDir:   roomTmp,
-		proxyURL: proxyURL,
+		roomID:     roomID,
+		spec:       spec,
+		confiner:   confiner,
+		quota:      quota,
+		cgroup:     opts.Cgroup,
+		roomSlot:   NewRoomSlotCap(opts.MaxRoomFg),
+		roomBgSlot: NewRoomBgSlot(opts.MaxRoomBg),
+		hostGate:   opts.HostGate,
+		hostBgGate: opts.HostBgGate,
+		creds:      credStore,
+		tmpDir:     roomTmp,
+		proxyURL:   proxyURL,
 	}
 
 	sb := &Sandbox{
@@ -250,6 +263,7 @@ func Open(opts CreateOptions) (*Sandbox, error) {
 		confiner:           confiner,
 		cgroup:             opts.Cgroup,
 		egress:             egress,
+		execCfg:            execCfg,
 		tempVaultDir:       tempVaultDir,
 		alive:              true,
 	}
@@ -275,6 +289,14 @@ func (s *Sandbox) EgressProxyURL() string {
 		return ""
 	}
 	return s.egress.HTTPProxyURL()
+}
+
+// AcquireBgSlots acquires per-room and host-wide background execution slots without blocking foreground commands.
+func (s *Sandbox) AcquireBgSlots(ctx context.Context, queueTimeout *time.Duration) (func(), error) {
+	if s == nil || s.execCfg == nil {
+		return func() {}, nil
+	}
+	return s.execCfg.AcquireBgSlots(ctx, queueTimeout)
 }
 
 // ActiveBackend returns the verified Confiner backend in use by this room.

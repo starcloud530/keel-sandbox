@@ -58,10 +58,14 @@ Flags (serve):
   --vault-dir            默认单房间盒外机密库目录（默认 $TMPDIR/keel-default-vault-<uid>）
   --rooms-root           多租户房间池根目录（默认 $TMPDIR/keel-rooms-<uid>；生产推荐 /var/lib/keel-sandbox/rooms）
   --max-rooms            最大活跃/休眠租约房间数（默认 32）
-  --max-active-exec      宿主机全局最大并发命令执行数（默认 4）
+  --room-fg-concurrency  单房间最大前台并发命令数（默认 2）
+  --max-active-exec      宿主机全局最大前台并发命令数（默认 8）
+  --max-bg-per-room      单房间最大并发后台任务数（默认 3）
+  --max-active-bg        宿主机全局最大并发后台任务数（默认 12）
   --room-ttl             默认房间租约有效时长（默认 1h）
   --room-idle-timeout    默认房间闲置软休眠时长（默认 10m；0 禁用休眠）
-  --room-memory-max-mb   单房间 Linux cgroup v2 内存上限 MiB（默认 768）
+  --total-memory-max-mb  全机所有沙箱共享池 cgroup v2 总内存上限 MiB（默认 6144）
+  --room-memory-max-mb   单房间共享 slice 内存上限 MiB（默认 768）
   --room-cpu-quota       单房间 Linux cgroup v2 CPU 配额百分比（默认 100）
   --room-tasks-max       单房间 Linux cgroup v2 最大进程/线程数（默认 256）
   --require-cgroup       强制要求 Linux cgroup v2 瞬态 scope 可用（Fail-Closed）
@@ -114,10 +118,14 @@ func serveCmd(args []string) {
 	vaultDirFlag := fs.String("vault-dir", envOr("KEEL_SANDBOX_VAULT_DIR", defaultVaultDir), "host-only vault dir for default room")
 	roomsRoot := fs.String("rooms-root", envOr("KEEL_SANDBOX_ROOMS_ROOT", defaultRoomsRoot), "multi-tenant rooms root")
 	maxRooms := fs.Int("max-rooms", envInt("KEEL_SANDBOX_MAX_ROOMS", sandbox.DefaultMaxRooms), "max live/hibernated rooms")
-	maxActiveExec := fs.Int("max-active-exec", envInt("KEEL_SANDBOX_MAX_ACTIVE_EXEC", sandbox.DefaultMaxActiveExec), "host-wide max concurrent command executions")
+	roomFgConc := fs.Int("room-fg-concurrency", envInt("KEEL_SANDBOX_ROOM_FG_CONCURRENCY", sandbox.DefaultRoomFgConcurrency), "per-room max foreground concurrent commands")
+	maxActiveExec := fs.Int("max-active-exec", envInt("KEEL_SANDBOX_MAX_ACTIVE_EXEC", sandbox.DefaultMaxActiveExec), "host-wide max foreground concurrent commands")
+	maxBgPerRoom := fs.Int("max-bg-per-room", envInt("KEEL_SANDBOX_MAX_BG_PER_ROOM", sandbox.DefaultMaxBgPerRoom), "per-room max concurrent background tasks")
+	maxActiveBg := fs.Int("max-active-bg", envInt("KEEL_SANDBOX_MAX_ACTIVE_BG", sandbox.DefaultMaxActiveBg), "host-wide max concurrent background tasks")
 	roomTTL := fs.Duration("room-ttl", envDuration("KEEL_SANDBOX_ROOM_TTL", sandbox.DefaultRoomTTL), "default room lease TTL")
 	roomIdle := fs.Duration("room-idle-timeout", envDuration("KEEL_SANDBOX_ROOM_IDLE_TIMEOUT", sandbox.DefaultRoomIdleTimeout), "default room soft-idle hibernation timeout")
-	roomMemMB := fs.Int64("room-memory-max-mb", int64(envInt("KEEL_SANDBOX_ROOM_MEMORY_MAX_MB", 768)), "per-room cgroup MemoryMax in MiB")
+	totalMemMB := fs.Int64("total-memory-max-mb", int64(envInt("KEEL_SANDBOX_TOTAL_MEMORY_MAX_MB", 6144)), "pool-wide cgroup MemoryMax across all sandboxes in MiB")
+	roomMemMB := fs.Int64("room-memory-max-mb", int64(envInt("KEEL_SANDBOX_ROOM_MEMORY_MAX_MB", 768)), "per-room shared slice MemoryMax in MiB")
 	roomCPUQuota := fs.Int("room-cpu-quota", envInt("KEEL_SANDBOX_ROOM_CPU_QUOTA", sandbox.DefaultRoomCPUQuotaPercent), "per-room cgroup CPUQuota percent")
 	roomTasksMax := fs.Int("room-tasks-max", envInt("KEEL_SANDBOX_ROOM_TASKS_MAX", sandbox.DefaultRoomTasksMax), "per-room cgroup TasksMax")
 	requireCgroup := fs.Bool("require-cgroup", envBool("KEEL_SANDBOX_REQUIRE_CGROUP", false), "require Linux cgroup v2 scopes (Fail-Closed)")
@@ -199,7 +207,11 @@ func serveCmd(args []string) {
 	if err != nil {
 		log.Fatalf("cgroup probe: %v", err)
 	}
+	if *totalMemMB > 0 {
+		cgroupRunner.ConfigurePoolSlice((*totalMemMB) * 1024 * 1024)
+	}
 	hostGate := sandbox.NewExecGate(*maxActiveExec)
+	hostBgGate := sandbox.NewBgGate(*maxActiveBg)
 	defaultQuota := sandbox.QuotaSpec{
 		MemoryMaxBytes:  (*roomMemMB) * 1024 * 1024,
 		CPUQuotaPercent: *roomCPUQuota,
@@ -223,7 +235,10 @@ func serveCmd(args []string) {
 		EgressAllowDomains: allEgressDomains,
 		Quota:              defaultQuota,
 		Cgroup:             cgroupRunner,
+		MaxRoomFg:          *roomFgConc,
+		MaxRoomBg:          *maxBgPerRoom,
 		HostGate:           hostGate,
+		HostBgGate:         hostBgGate,
 		AllowFallback:      *allowFallback,
 		Approve:            approve,
 	})
@@ -248,7 +263,10 @@ func serveCmd(args []string) {
 		EgressAllowDomains: allEgressDomains,
 		DefaultQuota:       defaultQuota,
 		Cgroup:             cgroupRunner,
+		MaxRoomFg:          *roomFgConc,
+		MaxRoomBg:          *maxBgPerRoom,
 		HostGate:           hostGate,
+		HostBgGate:         hostBgGate,
 		AllowFallback:      *allowFallback,
 		Approve:            approve,
 	})

@@ -101,7 +101,10 @@ type RoomManagerConfig struct {
 	EgressAllowDomains []string
 	DefaultQuota       QuotaSpec
 	Cgroup             *CgroupRunner
+	MaxRoomFg          int
+	MaxRoomBg          int
 	HostGate           *ExecGate
+	HostBgGate         *ExecGate
 	BridgeBin          string
 	AllowFallback      bool
 	Approve            Approver

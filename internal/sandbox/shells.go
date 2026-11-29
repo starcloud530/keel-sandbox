@@ -404,11 +404,17 @@ func (s *Shells) RunIn(ctx context.Context, shellID, command string, opts Comman
 		return CommandResult{}, err
 	}
 
-	releaseSlots, err := s.exec.AcquireSlots(ctx, opts.QueueTimeout)
-	if err != nil {
-		return CommandResult{}, err
+	if !opts.PreAcquired {
+		acquireFn := s.exec.AcquireSlots
+		if opts.Background {
+			acquireFn = s.exec.AcquireBgSlots
+		}
+		releaseSlots, err := acquireFn(ctx, opts.QueueTimeout)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		defer releaseSlots()
 	}
-	defer releaseSlots()
 
 	runCommand := command
 	if opts.Cwd != "" {
