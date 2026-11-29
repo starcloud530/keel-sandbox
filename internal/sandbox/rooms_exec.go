@@ -55,11 +55,11 @@ type ExecSnapshot struct {
 }
 
 type execRecord struct {
-	mu          sync.Mutex
-	snap        ExecSnapshot
-	cancelExec  context.CancelFunc
-	userCancel  bool
-	done        chan struct{}
+	mu         sync.Mutex
+	snap       ExecSnapshot
+	cancelExec context.CancelFunc
+	userCancel bool
+	done       chan struct{}
 }
 
 func (r *execRecord) snapshot() ExecSnapshot {
