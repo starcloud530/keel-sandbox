@@ -81,10 +81,15 @@ docker compose up --build
 | GET | `/rooms/{token}` | 查询租约状态（`active` / `hibernated` / `expired` / `released`）与剩余 TTL |
 | POST | `/rooms/{token}/renew` | 心跳续租（已到期/已释放租约拒绝复活，返回 `410`） |
 | DELETE | `/rooms/{token}` | 校验 `owner` 归属后幂等释放租约（整树杀进程并清理工作区与盒外 Vault） |
-| POST | `/rooms/{token}/exec` | 托管执行命令（支持 `async` 异步句柄、`idempotencyKey`、`queueTimeoutMs`） |
+| POST | `/rooms/{token}/exec` | 托管执行命令（`async:true` 走独立后台槽位不阻塞前台，支持 `idempotencyKey`、`queueTimeoutMs`） |
 | GET | `/rooms/{token}/exec/{execId}` | 查询托管执行状态（`running`/`completed`/`timeout`/`cancelled`/`expired`） |
 | POST | `/rooms/{token}/exec/{execId}/cancel` | 整棵进程组取消执行（幂等） |
 | `*` | `/rooms/{token}/{info,files*,shells*,env*,credentials*,commands*,kill}` | 与顶层单房间完全同构的按房间子路由（`AgentOS` 传 `.../rooms/{token}` 作 `baseURL` 即可零改造接入） |
+
+### 前后台并发解耦与 Linux 双层 `slice` 硬限额
+
+- **前后台双通道解耦**：后台任务（`POST /rooms/{token}/exec` 带 `async:true` 与 `POST /commands/jobs`）使用独立的后台槽位（`--max-bg-per-room` 默认 `3` / `code="room_bg_busy"`、`--max-active-bg` 默认 `12` / `code="bg_busy"`，满额默认快速失败返回 HTTP `429`），**完全不占用前台槽位**（`--room-fg-concurrency` 默认 `2` / `code="room_busy"`、`--max-active-exec` 默认 `8` / `code="busy"`）。Agent 拉起后台服务或长任务后，前台工具调用可零阻塞继续执行。
+- **Linux 双层 `cgroup v2` 硬电表**：顶层 `keel_sandbox.slice`（`--total-memory-max-mb` 默认 `6144` MiB，`MemorySwapMax=0`）兜底保护宿主机内存；每个房间拥有共享父 slice `keel_sandbox-r_<roomId>.slice`（默认 `768` MiB / `100%` CPU / `256` tasks），使同一房间的后台任务与前台命令共享同一份物理资源电表，租约释放或到期时整棵 slice 一键清零。
 
 ### 会话级 shell
 

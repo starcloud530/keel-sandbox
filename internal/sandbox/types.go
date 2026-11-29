@@ -84,6 +84,8 @@ type CommandRunOptions struct {
 	QueueTimeout   *time.Duration
 	MaxOutputChars *int
 	ShellID        string
+	Background     bool
+	PreAcquired    bool
 }
 
 // CommandStartOptions for background jobs.
@@ -183,10 +185,16 @@ type CreateOptions struct {
 	EgressDialTCP   func(ctx context.Context, addr netip.AddrPort) (net.Conn, error)
 	// Quota sets optional Linux cgroup v2 per-room ceilings when Cgroup is active.
 	Quota QuotaSpec
-	// Cgroup wraps room executions in transient systemd cgroup v2 scopes when available.
+	// Cgroup wraps room executions in transient systemd cgroup v2 scopes under a shared room slice when available.
 	Cgroup *CgroupRunner
-	// HostGate bounds concurrent active executions across all rooms on this host.
+	// MaxRoomFg bounds concurrent foreground commands in this room (0 = DefaultRoomFgConcurrency).
+	MaxRoomFg int
+	// MaxRoomBg bounds concurrent background tasks in this room (0 = DefaultMaxBgPerRoom).
+	MaxRoomBg int
+	// HostGate bounds concurrent active foreground executions across all rooms on this host.
 	HostGate *ExecGate
+	// HostBgGate bounds concurrent background tasks across all rooms on this host.
+	HostBgGate *ExecGate
 	// BridgeBin overrides the executable used for Linux __netns-bridge (defaults to os.Executable).
 	BridgeBin string
 	// AllowFallback permits bare process when bubblewrap/seatbelt unavailable.

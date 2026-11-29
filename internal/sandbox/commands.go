@@ -108,18 +108,24 @@ func (c *Commands) Run(ctx context.Context, command string, opts CommandRunOptio
 		defer cancel()
 	}
 
-	releaseSlots, err := c.exec.AcquireSlots(runCtx, opts.QueueTimeout)
-	if err != nil {
-		if runCtx.Err() == context.DeadlineExceeded && opts.TimeoutMs != nil && *opts.TimeoutMs > 0 {
-			return CommandResult{
-				Stderr:   fmt.Sprintf("等待执行槽位超时 %dms", *opts.TimeoutMs),
-				ExitCode: 1,
-				Signal:   "timeout",
-			}, nil
+	if !opts.PreAcquired {
+		acquireFn := c.exec.AcquireSlots
+		if opts.Background {
+			acquireFn = c.exec.AcquireBgSlots
 		}
-		return CommandResult{}, err
+		releaseSlots, err := acquireFn(runCtx, opts.QueueTimeout)
+		if err != nil {
+			if runCtx.Err() == context.DeadlineExceeded && opts.TimeoutMs != nil && *opts.TimeoutMs > 0 {
+				return CommandResult{
+					Stderr:   fmt.Sprintf("等待执行槽位超时 %dms", *opts.TimeoutMs),
+					ExitCode: 1,
+					Signal:   "timeout",
+				}, nil
+			}
+			return CommandResult{}, err
+		}
+		defer releaseSlots()
 	}
-	defer releaseSlots()
 
 	room, err := c.roomEnv()
 	if err != nil {
@@ -184,20 +190,27 @@ func (c *Commands) Start(ctx context.Context, command string, opts CommandStartO
 	if err := AssertApproved(ctx, c.approve, ApprovalRequest{Type: ApprovalStart, Command: command}); err != nil {
 		return nil, err
 	}
+	releaseBg, err := c.exec.AcquireBgSlots(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
 	cwdTarget := "."
 	if opts.Cwd != "" {
 		cwdTarget = opts.Cwd
 	}
 	cwd, err := ResolveSandboxPath(c.exec.spec.Paths, c.exec.spec.WorkspaceRoot, cwdTarget)
 	if err != nil {
+		releaseBg()
 		return nil, err
 	}
 	argv, err := c.exec.Wrap(ShellArgv(command))
 	if err != nil {
+		releaseBg()
 		return nil, err
 	}
 	room, err := c.roomEnv()
 	if err != nil {
+		releaseBg()
 		return nil, err
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
@@ -217,6 +230,7 @@ func (c *Commands) Start(ctx context.Context, command string, opts CommandStartO
 
 	job := &Job{JobID: id, cmd: cmd, output: out, done: make(chan struct{})}
 	if err := cmd.Start(); err != nil {
+		releaseBg()
 		close(job.done)
 		return nil, fmt.Errorf("命令启动失败: %v", err)
 	}
@@ -225,6 +239,7 @@ func (c *Commands) Start(ctx context.Context, command string, opts CommandStartO
 	c.mu.Unlock()
 
 	go func() {
+		defer releaseBg()
 		waitErr := cmd.Wait()
 		job.mu.Lock()
 		job.exit.ExitCode = 0

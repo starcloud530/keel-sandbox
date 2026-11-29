@@ -107,6 +107,28 @@ func (m *RoomManager) Exec(reqCtx context.Context, token string, req RoomExecReq
 		return ExecSnapshot{}, err
 	}
 
+	var qt *time.Duration
+	if req.QueueTimeoutMs != nil {
+		d := time.Duration(*req.QueueTimeoutMs) * time.Millisecond
+		qt = &d
+	}
+
+	// For async background tasks, acquire background slots synchronously before returning 202 Accepted
+	// so saturated background pools fail fast with 429 bg_busy / room_bg_busy without blocking foreground work.
+	preReleaseBg := func() {}
+	if req.Async {
+		relBg, bgErr := sb.AcquireBgSlots(reqCtx, qt)
+		if bgErr != nil {
+			releasePin()
+			var busyErr *BusyError
+			if errors.As(bgErr, &busyErr) {
+				return ExecSnapshot{}, &RoomError{HTTPStatus: http.StatusTooManyRequests, Code: busyErr.Code, Message: busyErr.Message}
+			}
+			return ExecSnapshot{}, bgErr
+		}
+		preReleaseBg = relBg
+	}
+
 	execCtx, cancelExec := context.WithCancel(roomMergedCtx)
 	nowStr := m.cfg.Now().UTC().Format(time.RFC3339Nano)
 	execID := "exec_" + strings.ReplaceAll(newShellID(), "-", "")
@@ -126,6 +148,7 @@ func (m *RoomManager) Exec(reqCtx context.Context, token string, req RoomExecReq
 		if existingID, ok := entry.execIdem[idemKey]; ok {
 			if prev, ok2 := entry.execByID[existingID]; ok2 {
 				entry.execMu.Unlock()
+				preReleaseBg()
 				cancelExec()
 				releasePin()
 				if !req.Async {
@@ -139,14 +162,9 @@ func (m *RoomManager) Exec(reqCtx context.Context, token string, req RoomExecReq
 	entry.execByID[execID] = rec
 	entry.execMu.Unlock()
 
-	var qt *time.Duration
-	if req.QueueTimeoutMs != nil {
-		d := time.Duration(*req.QueueTimeoutMs) * time.Millisecond
-		qt = &d
-	}
-
 	runFn := func() error {
 		defer func() {
+			preReleaseBg()
 			cancelExec()
 			releasePin()
 			close(rec.done)
@@ -158,6 +176,8 @@ func (m *RoomManager) Exec(reqCtx context.Context, token string, req RoomExecReq
 			TimeoutMs:      req.TimeoutMs,
 			QueueTimeout:   qt,
 			MaxOutputChars: req.MaxOutputChars,
+			Background:     req.Async,
+			PreAcquired:    req.Async,
 		})
 
 		var busyErr *BusyError
@@ -307,7 +327,10 @@ func (m *RoomManager) openEntrySandboxLocked(entry *roomEntry) error {
 		EgressDialTCP:      m.cfg.EgressDialTCP,
 		Quota:              entry.meta.Quota,
 		Cgroup:             m.cfg.Cgroup,
+		MaxRoomFg:          m.cfg.MaxRoomFg,
+		MaxRoomBg:          m.cfg.MaxRoomBg,
 		HostGate:           m.cfg.HostGate,
+		HostBgGate:         m.cfg.HostBgGate,
 		BridgeBin:          m.cfg.BridgeBin,
 		AllowFallback:      m.cfg.AllowFallback,
 		Approve:            m.cfg.Approve,
