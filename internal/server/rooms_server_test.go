@@ -283,7 +283,7 @@ func TestServerBackgroundTaskDoesNotBlockForegroundAndEnforcesBgCap(t *testing.T
 
 	// 1. Agent A starts 2 long-running background tasks (one via /exec async:true, one via /commands/jobs).
 	recBg1, bg1 := doAuthedJSON(t, h, http.MethodPost, "/rooms/"+tokenA+"/exec", map[string]any{
-		"command": "sleep 5",
+		"command": "sleep 10",
 		"async":   true,
 	}, nil)
 	if recBg1.Code != http.StatusAccepted {
@@ -292,7 +292,7 @@ func TestServerBackgroundTaskDoesNotBlockForegroundAndEnforcesBgCap(t *testing.T
 	execID1, _ := bg1["execId"].(string)
 
 	recBg2, bg2 := doAuthedJSON(t, h, http.MethodPost, "/rooms/"+tokenA+"/commands/jobs", map[string]any{
-		"command": "sleep 5",
+		"command": "sleep 10",
 	}, nil)
 	if recBg2.Code != http.StatusOK {
 		t.Fatalf("bg2 commands/jobs failed: %d %s", recBg2.Code, recBg2.Body.String())
@@ -300,6 +300,7 @@ func TestServerBackgroundTaskDoesNotBlockForegroundAndEnforcesBgCap(t *testing.T
 	jobID2, _ := bg2["jobId"].(string)
 
 	// 2. While BOTH background tasks are running in Room A, foreground commands in Room A execute with ZERO blocking!
+	// Passing queueTimeoutMs=0 strictly proves zero slot queueing; on Linux -race CI each bwrap+bridge spawn takes ~1s.
 	start := time.Now()
 	recFg1, fg1Out := doAuthedJSON(t, h, http.MethodPost, "/rooms/"+tokenA+"/exec", map[string]any{
 		"command":        `printf "fg-unblocked"`,
@@ -314,13 +315,13 @@ func TestServerBackgroundTaskDoesNotBlockForegroundAndEnforcesBgCap(t *testing.T
 	if recFg2.Code != http.StatusOK || fg2Out["stdout"] != "fg-commands-ok" {
 		t.Fatalf("foreground /commands blocked by background tasks! status=%d body=%s", recFg2.Code, recFg2.Body.String())
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("foreground commands took %v while background tasks slept 5s; expected immediate completion", elapsed)
+	if elapsed := time.Since(start); elapsed > 6*time.Second {
+		t.Fatalf("foreground commands took %v while background tasks slept 10s; expected completion without waiting on bg", elapsed)
 	}
 
 	// 3. Agent A starts a 3rd background task (fills Room A's maxRoomBg=3).
 	recBg3, bg3 := doAuthedJSON(t, h, http.MethodPost, "/rooms/"+tokenA+"/exec", map[string]any{
-		"command": "sleep 5",
+		"command": "sleep 10",
 		"async":   true,
 	}, nil)
 	if recBg3.Code != http.StatusAccepted {
