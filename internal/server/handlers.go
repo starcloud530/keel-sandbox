@@ -8,8 +8,8 @@ import (
 	"github.com/starcloud530/keel-sandbox/internal/sandbox"
 )
 
-func (s *Server) handleInfo(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, s.cfg.Sandbox.Info())
+func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.roomOf(r).Info())
 }
 
 func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
@@ -18,7 +18,7 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		path = "."
 	}
 	shellID := r.URL.Query().Get("shellId")
-	entries, err := s.cfg.Sandbox.Files.List(path, shellID)
+	entries, err := s.roomOf(r).Files.List(path, shellID)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -33,7 +33,7 @@ func (s *Server) handleReadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	shellID := r.URL.Query().Get("shellId")
-	content, err := s.cfg.Sandbox.Files.Read(path, shellID)
+	content, err := s.roomOf(r).Files.Read(path, shellID)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -55,7 +55,7 @@ func (s *Server) handleWriteFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "缺少字符串参数 path")
 		return
 	}
-	if err := s.cfg.Sandbox.Files.Write(body.Path, body.Content, body.ShellID); err != nil {
+	if err := s.roomOf(r).Files.Write(body.Path, body.Content, body.ShellID); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -83,7 +83,7 @@ func (s *Server) handleReplaceFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "缺少字符串参数 path")
 		return
 	}
-	res, err := s.cfg.Sandbox.Files.Replace(body.Path, body.OldText, body.NewText, sandbox.FileReplaceOptions{
+	res, err := s.roomOf(r).Files.Replace(body.Path, body.OldText, body.NewText, sandbox.FileReplaceOptions{
 		ReplaceAll: body.ReplaceAll,
 		Regex:      body.Regex,
 		ShellID:    body.ShellID,
@@ -109,19 +109,19 @@ func (s *Server) handleCreateShell(w http.ResponseWriter, r *http.Request) {
 	}
 	// empty body is ok
 	_ = readJSON(r, &body)
-	res, err := s.cfg.Sandbox.Shells.Create(r.Context(), sandbox.ShellCreateOptions{
+	res, err := s.roomOf(r).Shells.Create(r.Context(), sandbox.ShellCreateOptions{
 		Path: body.Path, Export: body.Export, Init: body.Init,
 		Cwd: body.Cwd, IdleTimeoutMs: body.IdleTimeoutMs,
 	})
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeRoomOrBusyErr(w, err, http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
 }
 
-func (s *Server) handleListShells(w http.ResponseWriter, _ *http.Request) {
-	items, err := s.cfg.Sandbox.Shells.List()
+func (s *Server) handleListShells(w http.ResponseWriter, r *http.Request) {
+	items, err := s.roomOf(r).Shells.List()
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -144,11 +144,11 @@ func (s *Server) handleCommands(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "缺少字符串参数 command")
 		return
 	}
-	res, err := s.cfg.Sandbox.Commands.Run(r.Context(), body.Command, sandbox.CommandRunOptions{
+	res, err := s.roomOf(r).Commands.Run(r.Context(), body.Command, sandbox.CommandRunOptions{
 		Cwd: body.Cwd, TimeoutMs: body.TimeoutMs, ShellID: body.ShellID,
 	})
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeRoomOrBusyErr(w, err, http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -167,9 +167,9 @@ func (s *Server) handleStartJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "缺少字符串参数 command")
 		return
 	}
-	job, err := s.cfg.Sandbox.Commands.Start(r.Context(), body.Command, sandbox.CommandStartOptions{Cwd: body.Cwd})
+	job, err := s.roomOf(r).Commands.Start(r.Context(), body.Command, sandbox.CommandStartOptions{Cwd: body.Cwd})
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeRoomOrBusyErr(w, err, http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"jobId": job.JobID})
@@ -177,7 +177,7 @@ func (s *Server) handleStartJob(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleJobOutput(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	job, ok := s.cfg.Sandbox.Commands.GetJob(id)
+	job, ok := s.roomOf(r).Commands.GetJob(id)
 	if !ok {
 		writeErr(w, http.StatusBadRequest, "没有作业 "+id)
 		return
@@ -187,7 +187,7 @@ func (s *Server) handleJobOutput(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleKillJob(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	job, ok := s.cfg.Sandbox.Commands.GetJob(id)
+	job, ok := s.roomOf(r).Commands.GetJob(id)
 	if !ok {
 		writeErr(w, http.StatusBadRequest, "没有作业 "+id)
 		return
@@ -196,8 +196,8 @@ func (s *Server) handleKillJob(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (s *Server) handleKill(w http.ResponseWriter, _ *http.Request) {
-	s.cfg.Sandbox.Kill()
+func (s *Server) handleKill(w http.ResponseWriter, r *http.Request) {
+	s.roomOf(r).Kill()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Added
+- Multi-tenant room pool (`RoomManager`) and `/rooms` HTTP lifecycle API (`POST /rooms`, `GET /rooms/{token}`, `POST /rooms/{token}/renew`, `DELETE /rooms/{token}`) with 256-bit opaque `leaseToken` (SHA-256 hashed on disk), owner-scoped idempotency & release authorization, soft-idle hibernation (`hibernated`), hard TTL expiry (`410 expired` with zero silent directory recreation),startup crash reconciliation, and isomorphic `/rooms/{token}/...` subroutes plus `/exec` & `/cancel`.
+- Host-wide concurrency semaphore (`--max-active-exec` / `KEEL_SANDBOX_MAX_ACTIVE_EXEC`), single-active-exec per-room slot (`RoomSlot`), and Linux `cgroup v2` transient `systemd-run --scope` resource limits (`MemoryMax`, `MemorySwapMax=0`, `CPUQuota`, `TasksMax`, plus `--require-cgroup` Fail-Closed flag).
 - Pure Go `Confiner` abstraction (`bwrap` on Linux, `sandbox-exec` on macOS) with Fail-Closed startup probing.
 - Explicit read-only toolchain mounts via `--ro-mount` / `KEEL_SANDBOX_RO_MOUNTS`, integrated with `DiscoverPythonRuntimes` and exposed on `GET /info`.
 - Host-side controlled HTTP + HTTPS `CONNECT` egress proxy (`EgressProxy`) with SSRF & DNS-rebinding protection and optional `--egress-allow-domain` / `KEEL_SANDBOX_EGRESS_ALLOW_DOMAINS`, plus built-in Linux `--unshare-net` Unix-socket bridge (`__netns-bridge`).

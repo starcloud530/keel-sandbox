@@ -75,6 +75,7 @@ type CommandResult struct {
 type CommandRunOptions struct {
 	Cwd            string
 	TimeoutMs      *int
+	QueueTimeout   *time.Duration
 	MaxOutputChars *int
 	ShellID        string
 }
@@ -135,6 +136,8 @@ type Info struct {
 	Version            string         `json:"version,omitempty"`
 	Runtime            string         `json:"runtime,omitempty"` // local | docker
 	ConfineBackend     string         `json:"confineBackend,omitempty"`
+	CgroupMode         string         `json:"cgroupMode,omitempty"`
+	Quota              *QuotaSpec     `json:"quota,omitempty"`
 	ReadOnlyMounts     []string       `json:"readOnlyMounts,omitempty"`
 	EgressAllowDomains []string       `json:"egressAllowDomains,omitempty"`
 	Runtimes           map[string]any `json:"runtimes,omitempty"`
@@ -146,17 +149,29 @@ type Info struct {
 type Capabilities struct {
 	EnvStore    bool `json:"envStore"`
 	EgressProxy bool `json:"egressProxy,omitempty"`
+	CgroupV2    bool `json:"cgroupV2,omitempty"`
+	MultiRoom   bool `json:"multiRoom,omitempty"`
 }
 
 // CreateOptions for opening a sandbox room.
 type CreateOptions struct {
+	// RoomID optionally pins a stable room identifier (used when waking a hibernated lease).
+	RoomID        string
 	WorkspaceRoot string
 	Mode          Mode
 	Paths         Paths
 	// ReadOnlyMounts lists additional host directories mounted read-only inside the sandbox.
 	ReadOnlyMounts []string
+	// DenyReadPaths lists host directory trees explicitly blocked from reading inside Seatbelt (except WorkspaceRoot itself).
+	DenyReadPaths []string
 	// EgressAllowDomains restricts outbound hosts via the controlled egress proxy when non-empty.
 	EgressAllowDomains []string
+	// Quota sets optional Linux cgroup v2 per-room ceilings when Cgroup is active.
+	Quota QuotaSpec
+	// Cgroup wraps room executions in transient systemd cgroup v2 scopes when available.
+	Cgroup *CgroupRunner
+	// HostGate bounds concurrent active executions across all rooms on this host.
+	HostGate *ExecGate
 	// BridgeBin overrides the executable used for Linux __netns-bridge (defaults to os.Executable).
 	BridgeBin string
 	// AllowFallback permits bare process when bubblewrap/seatbelt unavailable.

@@ -1,12 +1,18 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/starcloud530/keel-sandbox/internal/sandbox"
@@ -48,7 +54,16 @@ Flags (serve):
   --runtime              local | docker（部署形态；docker 镜像内默认 docker）
   --sandbox-mode         read-only | workspace-write | danger-full-access（默认 workspace-write）
   --paths                workspace | all（默认 workspace）
-  --workspace            工作区根目录（默认当前目录；Docker 内为 /workspace）
+  --workspace            默认单房间工作区根目录（与 --rooms-root 必须互不嵌套）
+  --rooms-root           多租户房间池根目录（默认 $TMPDIR/keel-rooms-<uid>；生产推荐 /var/lib/keel-sandbox/rooms）
+  --max-rooms            最大活跃/休眠租约房间数（默认 32）
+  --max-active-exec      宿主机全局最大并发命令执行数（默认 4）
+  --room-ttl             默认房间租约有效时长（默认 1h）
+  --room-idle-timeout    默认房间闲置软休眠时长（默认 10m；0 禁用休眠）
+  --room-memory-max-mb   单房间 Linux cgroup v2 内存上限 MiB（默认 768）
+  --room-cpu-quota       单房间 Linux cgroup v2 CPU 配额百分比（默认 100）
+  --room-tasks-max       单房间 Linux cgroup v2 最大进程/线程数（默认 256）
+  --require-cgroup       强制要求 Linux cgroup v2 瞬态 scope 可用（Fail-Closed）
   --ro-mount             可重复；追加宿主机只读共享目录（如工具链 / miniforge）
   --egress-allow-domain  可重复；出网代理允许访问的域名（留空则放行公网并拦截本机/私网/云元数据）
   --addr                 监听地址（默认 :8787）
@@ -61,18 +76,20 @@ Env:
   KEEL_SANDBOX_API_KEY               可选；Bearer 或 X-Api-Key
   AGENTOS_SANDBOX_API_KEY            KEEL_ 未设时回退
   KEEL_SANDBOX_MODE                  同 --runtime
+  KEEL_SANDBOX_ROOMS_ROOT            同 --rooms-root
+  KEEL_SANDBOX_MAX_ROOMS             同 --max-rooms
+  KEEL_SANDBOX_MAX_ACTIVE_EXEC       同 --max-active-exec
+  KEEL_SANDBOX_ROOM_TTL              同 --room-ttl
+  KEEL_SANDBOX_ROOM_IDLE_TIMEOUT     同 --room-idle-timeout
+  KEEL_SANDBOX_ROOM_MEMORY_MAX_MB    同 --room-memory-max-mb
+  KEEL_SANDBOX_ROOM_CPU_QUOTA        同 --room-cpu-quota
+  KEEL_SANDBOX_ROOM_TASKS_MAX        同 --room-tasks-max
+  KEEL_SANDBOX_REQUIRE_CGROUP        true|false（默认 false）
   KEEL_SANDBOX_RO_MOUNTS             冒号或逗号分隔的额外宿主机只读挂载路径
   KEEL_SANDBOX_EGRESS_ALLOW_DOMAINS  逗号分隔的出网域名白名单
   KEEL_SANDBOX_SKILL_ALLOW_PREFIXES  逗号分隔白名单（与 --skill-allow-prefix 合并）
   KEEL_SANDBOX_AUTO_APPROVE          true|false（默认 true）
   KEEL_SANDBOX_APPROVE_WEBHOOK       审批回调 URL
-
-Examples:
-  keel-sandbox serve --runtime local --workspace /var/lib/keel-sandbox/default --ro-mount /home/opc/miniforge3
-  keel-sandbox serve --skill-allow-prefix /opt/skills --egress-allow-domain github.com
-  docker compose up --build
-
-说明：TypeScript Keel 仍保留 HTTP 客户端与工具导出；本仓库是运行时服务。
 `)
 }
 
@@ -85,24 +102,32 @@ func (m *multiFlag) Set(v string) error {
 }
 
 func serveCmd(args []string) {
+	defaultRoomsRoot := filepath.Join(os.TempDir(), fmt.Sprintf("keel-rooms-%d", os.Getuid()))
+
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	runtimeMode := fs.String("runtime", envOr("KEEL_SANDBOX_MODE", "local"), "local | docker")
 	sandboxMode := fs.String("sandbox-mode", "workspace-write", "read-only | workspace-write | danger-full-access")
 	paths := fs.String("paths", "workspace", "workspace | all")
-	workspace := fs.String("workspace", ".", "workspace root")
+	workspace := fs.String("workspace", ".", "default workspace root")
+	roomsRoot := fs.String("rooms-root", envOr("KEEL_SANDBOX_ROOMS_ROOT", defaultRoomsRoot), "multi-tenant rooms root")
+	maxRooms := fs.Int("max-rooms", envInt("KEEL_SANDBOX_MAX_ROOMS", sandbox.DefaultMaxRooms), "max live/hibernated rooms")
+	maxActiveExec := fs.Int("max-active-exec", envInt("KEEL_SANDBOX_MAX_ACTIVE_EXEC", sandbox.DefaultMaxActiveExec), "host-wide max concurrent command executions")
+	roomTTL := fs.Duration("room-ttl", envDuration("KEEL_SANDBOX_ROOM_TTL", sandbox.DefaultRoomTTL), "default room lease TTL")
+	roomIdle := fs.Duration("room-idle-timeout", envDuration("KEEL_SANDBOX_ROOM_IDLE_TIMEOUT", sandbox.DefaultRoomIdleTimeout), "default room soft-idle hibernation timeout")
+	roomMemMB := fs.Int64("room-memory-max-mb", int64(envInt("KEEL_SANDBOX_ROOM_MEMORY_MAX_MB", 768)), "per-room cgroup MemoryMax in MiB")
+	roomCPUQuota := fs.Int("room-cpu-quota", envInt("KEEL_SANDBOX_ROOM_CPU_QUOTA", sandbox.DefaultRoomCPUQuotaPercent), "per-room cgroup CPUQuota percent")
+	roomTasksMax := fs.Int("room-tasks-max", envInt("KEEL_SANDBOX_ROOM_TASKS_MAX", sandbox.DefaultRoomTasksMax), "per-room cgroup TasksMax")
+	requireCgroup := fs.Bool("require-cgroup", envBool("KEEL_SANDBOX_REQUIRE_CGROUP", false), "require Linux cgroup v2 scopes (Fail-Closed)")
 	addr := fs.String("addr", ":8787", "listen address")
 	allowFallback := fs.Bool("allow-fallback", false, "allow bare process when OS confinement unavailable")
 	autoApprove := fs.Bool("auto-approve", envBool("KEEL_SANDBOX_AUTO_APPROVE", true), "auto-approve sandbox ops (HTTP default)")
 	approveWebhook := fs.String("approve-webhook", strings.TrimSpace(os.Getenv("KEEL_SANDBOX_APPROVE_WEBHOOK")), "approval webhook URL")
-	var skillPrefixes multiFlag
-	var roMounts multiFlag
-	var egressDomains multiFlag
+	var skillPrefixes, roMounts, egressDomains multiFlag
 	fs.Var(&skillPrefixes, "skill-allow-prefix", "allow prefix for skill URL fetch (repeatable)")
 	fs.Var(&roMounts, "ro-mount", "additional read-only mount path inside sandbox (repeatable)")
 	fs.Var(&egressDomains, "egress-allow-domain", "allowed outbound domain via egress proxy (repeatable)")
 	_ = fs.Parse(args)
 
-	// Fail-Closed: only auto-enable fallback for --runtime docker when genuinely running inside a container.
 	if *runtimeMode == "docker" && !flagPassed(fs, "allow-fallback") && isInsideContainer() {
 		*allowFallback = true
 	}
@@ -113,6 +138,20 @@ func serveCmd(args []string) {
 	}
 	if err := os.MkdirAll(ws, 0o755); err != nil {
 		log.Fatalf("workspace mkdir: %v", err)
+	}
+	ws = sandbox.CanonicalPath(ws)
+
+	absRoomsRoot, err := filepath.Abs(*roomsRoot)
+	if err != nil {
+		log.Fatalf("rooms-root: %v", err)
+	}
+	if err := os.MkdirAll(absRoomsRoot, 0o700); err != nil {
+		log.Fatalf("rooms-root mkdir: %v", err)
+	}
+	absRoomsRoot = sandbox.CanonicalPath(absRoomsRoot)
+
+	if err := validateDisjointRoots(ws, absRoomsRoot); err != nil {
+		log.Fatalf("目录隔离校验失败: %v", err)
 	}
 
 	mode := sandbox.Mode(strings.TrimSpace(*sandboxMode))
@@ -138,6 +177,17 @@ func serveCmd(args []string) {
 		log.Fatalf("approve: %v", err)
 	}
 
+	cgroupRunner, err := sandbox.ProbeCgroupRunner(*requireCgroup)
+	if err != nil {
+		log.Fatalf("cgroup probe: %v", err)
+	}
+	hostGate := sandbox.NewExecGate(*maxActiveExec)
+	defaultQuota := sandbox.QuotaSpec{
+		MemoryMaxBytes:  (*roomMemMB) * 1024 * 1024,
+		CPUQuotaPercent: *roomCPUQuota,
+		TasksMax:        *roomTasksMax,
+	}.Normalize(sandbox.DefaultQuotaSpec())
+
 	allRoMounts := append([]string{}, roMounts...)
 	allRoMounts = append(allRoMounts, splitPathList(os.Getenv("KEEL_SANDBOX_RO_MOUNTS"))...)
 
@@ -145,11 +195,16 @@ func serveCmd(args []string) {
 	allEgressDomains = append(allEgressDomains, splitCSV(os.Getenv("KEEL_SANDBOX_EGRESS_ALLOW_DOMAINS"))...)
 
 	sb, err := sandbox.Open(sandbox.CreateOptions{
+		RoomID:             "default",
 		WorkspaceRoot:      ws,
 		Mode:               mode,
 		Paths:              pathPolicy,
 		ReadOnlyMounts:     allRoMounts,
+		DenyReadPaths:      []string{absRoomsRoot},
 		EgressAllowDomains: allEgressDomains,
+		Quota:              defaultQuota,
+		Cgroup:             cgroupRunner,
+		HostGate:           hostGate,
 		AllowFallback:      *allowFallback,
 		Approve:            approve,
 	})
@@ -158,6 +213,30 @@ func serveCmd(args []string) {
 	}
 	sb.Runtime = *runtimeMode
 	sb.Version = version
+	sb.MultiRoomEnabled = true
+
+	roomMgr, err := sandbox.NewRoomManager(sandbox.RoomManagerConfig{
+		RoomsRoot:          absRoomsRoot,
+		MaxRooms:           *maxRooms,
+		DefaultTTL:         *roomTTL,
+		DefaultIdleTimeout: *roomIdle,
+		Runtime:            *runtimeMode,
+		Version:            version,
+		DefaultMode:        mode,
+		DefaultPaths:       pathPolicy,
+		ReadOnlyMounts:     allRoMounts,
+		DenyReadPaths:      []string{ws},
+		EgressAllowDomains: allEgressDomains,
+		DefaultQuota:       defaultQuota,
+		Cgroup:             cgroupRunner,
+		HostGate:           hostGate,
+		AllowFallback:      *allowFallback,
+		Approve:            approve,
+	})
+	if err != nil {
+		sb.Kill()
+		log.Fatalf("open room manager: %v", err)
+	}
 
 	apiKey := strings.TrimSpace(os.Getenv("KEEL_SANDBOX_API_KEY"))
 	if apiKey == "" {
@@ -171,6 +250,7 @@ func serveCmd(args []string) {
 		Addr:               *addr,
 		APIKey:             apiKey,
 		Sandbox:            sb,
+		Rooms:              roomMgr,
 		SkillAllowPrefixes: allow,
 	})
 
@@ -181,13 +261,43 @@ func serveCmd(args []string) {
 		approveMode = "deny-all"
 	}
 
-	log.Printf("keel-sandbox %s listening on %s (runtime=%s sandbox-mode=%s paths=%s workspace=%s confine=%s roMounts=%d egressAllow=%d auth=%v approve=%s skillPrefixes=%d)",
-		version, *addr, *runtimeMode, mode, pathPolicy, ws,
+	log.Printf("keel-sandbox %s listening on %s (runtime=%s sandbox-mode=%s paths=%s workspace=%s roomsRoot=%s maxRooms=%d maxActiveExec=%d cgroup=%s confine=%s roMounts=%d egressAllow=%d auth=%v approve=%s)",
+		version, *addr, *runtimeMode, mode, pathPolicy, ws, absRoomsRoot, *maxRooms, *maxActiveExec,
+		cgroupRunner.Mode(),
 		sandbox.ConfineLabelFor(sb.ActiveBackend(), *allowFallback, *runtimeMode),
-		len(sb.ReadOnlyMounts), len(sb.EgressAllowDomains), apiKey != "", approveMode, len(allow))
-	if err := srv.ListenAndServe(); err != nil {
+		len(sb.ReadOnlyMounts), len(sb.EgressAllowDomains), apiKey != "", approveMode)
+
+	httpSrv := srv.NewHTTPServer()
+	sigCtx, stopSig := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stopSig()
+
+	go func() {
+		<-sigCtx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(shutCtx)
+	}()
+
+	err = httpSrv.ListenAndServe()
+	roomMgr.Close()
+	sb.Kill()
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
+}
+
+func validateDisjointRoots(ws, roomsRoot string) error {
+	sep := string(os.PathSeparator)
+	if ws == roomsRoot {
+		return fmt.Errorf("--workspace 与 --rooms-root 不能为同一目录 (%s)", ws)
+	}
+	if strings.HasPrefix(roomsRoot, strings.TrimSuffix(ws, sep)+sep) {
+		return fmt.Errorf("--rooms-root (%s) 不能位于 --workspace (%s) 内部，否则默认房间可读取多租户工作区", roomsRoot, ws)
+	}
+	if strings.HasPrefix(ws, strings.TrimSuffix(roomsRoot, sep)+sep) {
+		return fmt.Errorf("--workspace (%s) 不能位于 --rooms-root (%s) 内部", ws, roomsRoot)
+	}
+	return nil
 }
 
 func isInsideContainer() bool {
@@ -226,7 +336,7 @@ func buildApprover(autoApprove bool, webhook string) (sandbox.Approver, error) {
 		return sandbox.WebhookApprover(webhook, 30*time.Second, nil), nil
 	}
 	if autoApprove {
-		return nil, nil // nil Approver = auto-approve
+		return nil, nil
 	}
 	return sandbox.DenyAllApprover, nil
 }
@@ -234,6 +344,28 @@ func buildApprover(autoApprove bool, webhook string) (sandbox.Approver, error) {
 func envOr(key, fallback string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 		return v
+	}
+	return fallback
+}
+
+func envInt(key string, fallback int) int {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	if n, err := strconv.Atoi(v); err == nil {
+		return n
+	}
+	return fallback
+}
+
+func envDuration(key string, fallback time.Duration) time.Duration {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	if d, err := time.ParseDuration(v); err == nil {
+		return d
 	}
 	return fallback
 }

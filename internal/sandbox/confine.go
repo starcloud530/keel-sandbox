@@ -31,6 +31,7 @@ type ConfineSpec struct {
 	Paths          Paths
 	WorkspaceRoot  string
 	ReadOnlyMounts []string
+	DenyReadPaths  []string
 	ProxyUnixSock  string // Linux bwrap: host Unix socket path bound into the sandbox
 	ProxyTCPPort   int    // macOS Seatbelt: host 127.0.0.1 controlled proxy port
 	BridgeBin      string // Linux bwrap: executable supporting NetnsBridgeSubcommand
@@ -353,6 +354,21 @@ func seatbeltArgs(spec ConfineSpec) []string {
 		for _, deny := range seatbeltDenyReadPaths(spec) {
 			lines = append(lines, fmt.Sprintf("(deny file-read* (subpath %s))", sbpl(deny)))
 		}
+		for _, rawDeny := range spec.DenyReadPaths {
+			deny := CanonicalPath(rawDeny)
+			if deny == "" || deny == "/" || deny == spec.WorkspaceRoot {
+				continue
+			}
+			lines = append(lines, fmt.Sprintf("(deny file-read* (subpath %s))", sbpl(deny)))
+			if spec.WorkspaceRoot != "" && isInside(spec.WorkspaceRoot, deny) {
+				for _, anc := range ancestorLiterals(deny, spec.WorkspaceRoot) {
+					lines = append(lines, fmt.Sprintf("(allow file-read-metadata (literal %s))", sbpl(anc)))
+				}
+			}
+		}
+		if spec.WorkspaceRoot != "" {
+			lines = append(lines, fmt.Sprintf("(allow file-read* (subpath %s))", sbpl(spec.WorkspaceRoot)))
+		}
 	}
 	lines = append(lines,
 		"(deny file-write*)",
@@ -419,6 +435,23 @@ func sbpl(path string) string {
 		}
 	}
 	return `"` + escaped + `"`
+}
+
+func ancestorLiterals(outerDir, innerDir string) []string {
+	var out []string
+	cur := filepath.Dir(innerDir)
+	for cur != "" && cur != "/" && cur != "." {
+		out = append(out, cur)
+		if cur == outerDir {
+			break
+		}
+		next := filepath.Dir(cur)
+		if next == cur {
+			break
+		}
+		cur = next
+	}
+	return out
 }
 
 // ConfineLabel reports the active isolation backend for GET /info.

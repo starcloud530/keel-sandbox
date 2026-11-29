@@ -1,23 +1,45 @@
 package sandbox
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
-// roomExec bundles confinement and sanitized child environment settings for a Sandbox room.
+// roomExec bundles confinement, cgroup v2 quotas, concurrency slots, and sanitized child env for a Sandbox room.
 type roomExec struct {
+	roomID   string
 	spec     ConfineSpec
 	confiner Confiner
+	quota    QuotaSpec
+	cgroup   *CgroupRunner
+	roomSlot *RoomSlot
+	hostGate *ExecGate
 	tmpDir   string
 	proxyURL string // non-empty when host TCP proxy is used directly (Seatbelt / fallback)
 }
 
 func (r *roomExec) Wrap(argv []string) ([]string, error) {
-	return r.confiner.Wrap(r.spec, argv)
+	wrapped, err := r.confiner.Wrap(r.spec, argv)
+	if err != nil {
+		return nil, err
+	}
+	if r.cgroup != nil && r.cgroup.Available() {
+		wrapped = r.cgroup.Wrap(r.roomID, r.quota, wrapped)
+	}
+	return wrapped, nil
+}
+
+func (r *roomExec) AcquireSlots(ctx context.Context, queueTimeout *time.Duration) (func(), error) {
+	qt := time.Duration(-1)
+	if queueTimeout != nil {
+		qt = *queueTimeout
+	}
+	return AcquireRoomAndHostSlots(ctx, r.roomSlot, r.hostGate, qt)
 }
 
 func (r *roomExec) ChildEnv(room map[string]string, pathOverride string, export map[string]string) []string {
@@ -42,6 +64,8 @@ type Sandbox struct {
 	AllowFallback      bool
 	ReadOnlyMounts     []string
 	EgressAllowDomains []string
+	Quota              QuotaSpec
+	MultiRoomEnabled   bool
 
 	Files    *Files
 	Commands *Commands
@@ -49,6 +73,7 @@ type Sandbox struct {
 	Env      *EnvStore
 
 	confiner Confiner
+	cgroup   *CgroupRunner
 	egress   *EgressProxy
 
 	mu    sync.Mutex
@@ -91,7 +116,11 @@ func Open(opts CreateOptions) (*Sandbox, error) {
 		}
 	}
 
-	roomID := newShellID()
+	roomID := strings.TrimSpace(opts.RoomID)
+	if roomID == "" {
+		roomID = newShellID()
+	}
+	quota := opts.Quota.Normalize(DefaultQuotaSpec())
 	var egress *EgressProxy
 	var sockPath, sockDir string
 	detected := DetectBackend()
@@ -129,6 +158,7 @@ func Open(opts CreateOptions) (*Sandbox, error) {
 		Paths:          paths,
 		WorkspaceRoot:  ws,
 		ReadOnlyMounts: roMounts,
+		DenyReadPaths:  opts.DenyReadPaths,
 		ProxyUnixSock:  egress.UnixSocket(),
 		ProxyTCPPort:   egress.TCPPort(),
 		BridgeBin:      bridgeBin,
@@ -146,8 +176,13 @@ func Open(opts CreateOptions) (*Sandbox, error) {
 	}
 
 	execCfg := &roomExec{
+		roomID:   roomID,
 		spec:     spec,
 		confiner: confiner,
+		quota:    quota,
+		cgroup:   opts.Cgroup,
+		roomSlot: NewRoomSlot(),
+		hostGate: opts.HostGate,
 		tmpDir:   roomTmp,
 		proxyURL: proxyURL,
 	}
@@ -160,7 +195,9 @@ func Open(opts CreateOptions) (*Sandbox, error) {
 		AllowFallback:      opts.AllowFallback,
 		ReadOnlyMounts:     roMounts,
 		EgressAllowDomains: allowDomains,
+		Quota:              quota,
 		confiner:           confiner,
+		cgroup:             opts.Cgroup,
 		egress:             egress,
 		alive:              true,
 	}
@@ -202,6 +239,14 @@ func (s *Sandbox) Info() Info {
 	if s.confiner != nil {
 		backend = s.confiner.Backend()
 	}
+	cgroupAvail := s.cgroup != nil && s.cgroup.Available()
+	var cgroupMode string
+	var quotaPtr *QuotaSpec
+	if cgroupAvail {
+		cgroupMode = string(s.cgroup.Mode())
+		q := s.Quota
+		quotaPtr = &q
+	}
 	info := Info{
 		Mode:               s.Mode,
 		Paths:              s.Paths,
@@ -212,12 +257,16 @@ func (s *Sandbox) Info() Info {
 		Version:            s.Version,
 		Runtime:            s.Runtime,
 		ConfineBackend:     ConfineLabelFor(backend, s.AllowFallback, s.Runtime),
+		CgroupMode:         cgroupMode,
+		Quota:              quotaPtr,
 		ReadOnlyMounts:     s.ReadOnlyMounts,
 		EgressAllowDomains: s.EgressAllowDomains,
 		Runtimes:           DetectToolRuntimes(),
 		Capabilities: Capabilities{
 			EnvStore:    true,
 			EgressProxy: s.egress != nil,
+			CgroupV2:    cgroupAvail,
+			MultiRoom:   s.MultiRoomEnabled,
 		},
 		EnvKeyCount: s.envKeyCount(),
 	}
@@ -242,5 +291,8 @@ func (s *Sandbox) Kill() {
 	s.mu.Unlock()
 	s.Commands.KillAll()
 	s.Shells.KillAll()
+	if s.cgroup != nil {
+		s.cgroup.KillRoomScopes(s.ID)
+	}
 	s.egress.Close()
 }

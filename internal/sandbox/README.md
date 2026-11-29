@@ -20,8 +20,10 @@ go test ./internal/sandbox/
 |------|------|
 | `sandbox.go`、`types.go` | 房间、模式、`/info` 载荷 |
 | `path.go` | 路径解析与写权限 |
-| `confine.go`、`childenv.go` | `Confiner`（`bwrap` 白名单挂载 / `Seatbelt` 最小权限）与子进程干净环境构建 |
+| `confine.go`、`childenv.go` | `Confiner`（`bwrap` 白名单挂载 / `Seatbelt` 最小权限与跨房间禁读）与子进程干净环境构建 |
 | `egress.go`、`netbridge*.go` | 宿主机受控 HTTP/CONNECT 出口代理（防 SSRF / DNS 重绑定）与 Linux `--unshare-net` 桥接 |
+| `rooms.go`、`rooms_exec.go` | 多租户房间池 `RoomManager`（高熵句柄哈希、软休眠唤醒、TTL 硬到期、重启对账、`/exec` 与 `/cancel`） |
+| `cgroup.go`、`concurrency.go` | Linux `cgroup v2` 瞬态 scope 配额封装、宿主机全局并发闸门 `ExecGate` 与单房间串行槽 `RoomSlot` |
 | `files.go` | 列目录、读、写、片段替换 |
 | `commands.go` | 一次性命令与后台作业 |
 | `shells.go` | 持久 bash |

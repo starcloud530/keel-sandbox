@@ -16,6 +16,7 @@ type Config struct {
 	Addr               string
 	APIKey             string
 	Sandbox            *sandbox.Sandbox
+	Rooms              *sandbox.RoomManager
 	SkillAllowPrefixes []string
 	// HTTPClient optional override for skill URL fetches (tests).
 	HTTPClient *http.Client
@@ -59,6 +60,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /commands/jobs/{id}/output", s.withAuth(s.handleJobOutput))
 	s.mux.HandleFunc("DELETE /commands/jobs/{id}", s.withAuth(s.handleKillJob))
 	s.mux.HandleFunc("POST /kill", s.withAuth(s.handleKill))
+	s.registerRoomRoutes()
 }
 
 // Handler exposes the mux for tests.
@@ -72,6 +74,15 @@ func (s *Server) ListenAndServe() error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return srv.ListenAndServe()
+}
+
+// NewHTTPServer builds an *http.Server bound to Config.Addr for graceful lifecycle control.
+func (s *Server) NewHTTPServer() *http.Server {
+	return &http.Server{
+		Addr:              s.cfg.Addr,
+		Handler:           s.mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
 }
 
 func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
