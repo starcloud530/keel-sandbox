@@ -20,7 +20,8 @@ go test ./internal/sandbox/
 |------|------|
 | `sandbox.go`、`types.go` | 房间、模式、`/info` 载荷 |
 | `path.go` | 路径解析与写权限 |
-| `confine.go` | bwrap / seatbelt，以及进程环境的合并顺序 |
+| `confine.go`、`childenv.go` | `Confiner`（`bwrap` 白名单挂载 / `Seatbelt` 最小权限）与子进程干净环境构建 |
+| `egress.go`、`netbridge*.go` | 宿主机受控 HTTP/CONNECT 出口代理（防 SSRF / DNS 重绑定）与 Linux `--unshare-net` 桥接 |
 | `files.go` | 列目录、读、写、片段替换 |
 | `commands.go` | 一次性命令与后台作业 |
 | `shells.go` | 持久 bash |

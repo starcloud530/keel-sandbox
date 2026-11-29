@@ -14,6 +14,14 @@ import (
 	"github.com/starcloud530/keel-sandbox/internal/sandbox"
 )
 
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == sandbox.NetnsBridgeSubcommand {
+		os.Exit(sandbox.RunNetnsBridge(os.Args[2:]))
+	}
+	sandbox.RegisterSelfAsBridgeBin()
+	os.Exit(m.Run())
+}
+
 func TestHTTPParity(t *testing.T) {
 	dir := t.TempDir()
 	sb, err := sandbox.Open(sandbox.CreateOptions{

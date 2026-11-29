@@ -85,12 +85,23 @@ func listSystemPython() []PythonRuntime {
 	return nil
 }
 
-// DiscoverPythonRuntimes scans conda/venv/system interpreters.
-func DiscoverPythonRuntimes(workspaceRoot string) []PythonRuntime {
+// DiscoverPythonRuntimes scans conda/venv/system interpreters across workspace and extra read-only mounts.
+func DiscoverPythonRuntimes(workspaceRoot string, extraRoots ...string) []PythonRuntime {
 	candidates := []string{
 		filepath.Join(workspaceRoot, "miniforge3"),
 		filepath.Join(workspaceRoot, "miniconda3"),
 		filepath.Join(workspaceRoot, "mambaforge"),
+	}
+	for _, r := range extraRoots {
+		if r == "" {
+			continue
+		}
+		candidates = append(candidates,
+			r,
+			filepath.Join(r, "miniforge3"),
+			filepath.Join(r, "miniconda3"),
+			filepath.Join(r, "mambaforge"),
+		)
 	}
 	if v := os.Getenv("MAMBA_ROOT_PREFIX"); v != "" {
 		candidates = append(candidates, v)

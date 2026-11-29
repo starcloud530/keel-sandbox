@@ -28,8 +28,8 @@
 ## 刻意差异 / 仍未移植（true gaps）
 
 1. **交互式审批 UI**：TS 本机 `createOsSandbox({ approve })` 可接 AgentOS 弹窗；HTTP 服务无 TTY，用 webhook / auto-approve 代替（见上）。
-2. **内核隔离策略**：Linux 优先 `bwrap`；不可用时 `--allow-fallback`（Docker runtime 默认开启，容器即隔离）。TS 在无 bwrap 时对非 `danger-full-access` **直接拒绝**；本服务可降级，见 `/info.confineBackend`。
-3. **macOS Seatbelt**：代码路径保留探测；主目标为 Linux / Docker。
+2. **内核隔离与出网控制（阶段一）**：Linux 使用 `bwrap` 最小白名单只读挂载（支持 `--ro-mount` / `KEEL_SANDBOX_RO_MOUNTS` 追加共享工具链）+ `--unshare-pid` + `--unshare-net` + 纯 Go 盒外受控出口代理（拦截本机回环、私网、云元数据与 DNS 重绑定，支持 `--egress-allow-domain` 域名白名单）；macOS 使用 `sandbox-exec` 限制敏感凭据读取、越界写入与直连出网。宿主机默认 Fail-Closed；仅在容器内 `--runtime docker` 或显式传 `--allow-fallback` 时允许降级，见 `/info.confineBackend`。
+3. **macOS Seatbelt**：开发机可用，拦截宿主机 `~/.ssh` 等敏感目录读取、工作区外写入及绕过代理的直连网络；生产主目标为 Linux。
 4. **Windows 持久 cmd**：未实现（服务面向 Linux 容器）。
 5. **MCP 工具导出**：仍在 Keel TS；本服务不挂 MCP。
 6. **K8s**：未做（out of scope）。

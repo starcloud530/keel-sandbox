@@ -2,7 +2,7 @@
 
 ## 1. 职责
 
-`keel-sandbox` 进程入口。子命令只有 `serve` 和 `version`。`serve` 打开一间沙箱房间并监听 HTTP。
+`keel-sandbox` 进程入口。公开子命令为 `serve` 和 `version`（另有供 Linux `bwrap --unshare-net` 盒内转发代理使用的内部子命令 `__netns-bridge`）。`serve` 打开一间沙箱房间并监听 HTTP。
 
 ## 2. 怎么用
 
@@ -16,7 +16,7 @@ go run ./cmd/keel-sandbox serve \
   --allow-fallback
 ```
 
-常用开关：`--skill-allow-prefix`（可重复）、`--auto-approve`、`--approve-webhook`。未在命令行给出时，可读 `KEEL_SANDBOX_MODE`、`KEEL_SANDBOX_SKILL_ALLOW_PREFIXES`、`KEEL_SANDBOX_AUTO_APPROVE`、`KEEL_SANDBOX_APPROVE_WEBHOOK`。API 密钥来自 `KEEL_SANDBOX_API_KEY`，未设置时回退到 `AGENTOS_SANDBOX_API_KEY`。Docker 镜像的 ENTRYPOINT 调用同一个二进制，`--runtime docker` 时默认允许无 bubblewrap 的降级。
+常用开关：`--ro-mount`（可重复，只读共享宿主机工具链）、`--egress-allow-domain`（可重复，限制出网域名白名单）、`--skill-allow-prefix`（可重复）、`--auto-approve`、`--approve-webhook`。未在命令行给出时，可读 `KEEL_SANDBOX_MODE`、`KEEL_SANDBOX_RO_MOUNTS`、`KEEL_SANDBOX_EGRESS_ALLOW_DOMAINS`、`KEEL_SANDBOX_SKILL_ALLOW_PREFIXES`、`KEEL_SANDBOX_AUTO_APPROVE`、`KEEL_SANDBOX_APPROVE_WEBHOOK`。API 密钥来自 `KEEL_SANDBOX_API_KEY`，未设置时回退到 `AGENTOS_SANDBOX_API_KEY`。宿主机默认 Fail-Closed；仅在容器内运行 `--runtime docker` 或显式传 `--allow-fallback` 时允许无内核隔离降级。
 
 ## 3. 放什么
 
