@@ -55,6 +55,21 @@ func (f *Files) resolveWritable(path string, shellID string) (string, error) {
 	return AssertCanWrite(f.mode, f.paths, f.workspaceRoot, target)
 }
 
+func (f *Files) rejectReservedVaultPath(resolved string) error {
+	if f.workspaceRoot == "" {
+		return nil
+	}
+	rel, err := filepath.Rel(f.workspaceRoot, resolved)
+	if err != nil {
+		return nil
+	}
+	slash := filepath.ToSlash(rel)
+	if slash == EnvStoreFile || slash == ".agentos/credentials.json" {
+		return fmt.Errorf("禁止通过工作区文件接口访问受保护的机密存储路径 %s", slash)
+	}
+	return nil
+}
+
 // Read file as UTF-8 text (raw bytes decoded as string).
 func (f *Files) Read(path string, shellID string) (string, error) {
 	if err := f.assertAlive(); err != nil {
@@ -62,6 +77,9 @@ func (f *Files) Read(path string, shellID string) (string, error) {
 	}
 	resolved, err := f.resolvePath(path, shellID)
 	if err != nil {
+		return "", err
+	}
+	if err := f.rejectReservedVaultPath(resolved); err != nil {
 		return "", err
 	}
 	b, err := os.ReadFile(resolved)
@@ -85,6 +103,9 @@ func (f *Files) WriteBytes(path string, content []byte, shellID string) error {
 	if err != nil {
 		return err
 	}
+	if err := f.rejectReservedVaultPath(resolved); err != nil {
+		return err
+	}
 	if err := AssertApproved(context.Background(), f.approve, ApprovalRequest{Type: ApprovalWrite, Path: path}); err != nil {
 		return err
 	}
@@ -101,6 +122,9 @@ func (f *Files) Replace(path, oldText, newText string, opts FileReplaceOptions) 
 	}
 	resolved, err := f.resolveWritable(path, opts.ShellID)
 	if err != nil {
+		return FileReplaceResult{}, err
+	}
+	if err := f.rejectReservedVaultPath(resolved); err != nil {
 		return FileReplaceResult{}, err
 	}
 	if err := AssertApproved(context.Background(), f.approve, ApprovalRequest{

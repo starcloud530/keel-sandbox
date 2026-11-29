@@ -70,6 +70,9 @@ docker compose up --build
 | PUT | `/env` | 合并写入多个变量；可选 `secrets` |
 | PUT | `/env/{key}` | 写入单个变量 |
 | DELETE | `/env/{key}` | 删除；不存在则 404 |
+| GET | `/credentials` | 列出当前房间盒外凭证代填规则（仅返回脱敏元数据与 `envVar`，不含密钥值） |
+| PUT | `/credentials/{name}` | 注册盒外代填规则（`targetUrl`、`headerName`、`headerValue`；密钥永不进盒） |
+| DELETE | `/credentials/{name}` | 删除盒外代填规则；不存在则 404 |
 | POST | `/commands/jobs` | 后台作业 |
 | GET | `/commands/jobs/{id}/output` | 取作业增量输出 |
 | DELETE | `/commands/jobs/{id}` | 停作业 |
@@ -77,11 +80,11 @@ docker compose up --build
 | POST | `/rooms` | 分配多租户独立房间租约（返回高熵不透明 `leaseToken`） |
 | GET | `/rooms/{token}` | 查询租约状态（`active` / `hibernated` / `expired` / `released`）与剩余 TTL |
 | POST | `/rooms/{token}/renew` | 心跳续租（已到期/已释放租约拒绝复活，返回 `410`） |
-| DELETE | `/rooms/{token}` | 校验 `owner` 归属后幂等释放租约（整树杀进程并清理工作区） |
+| DELETE | `/rooms/{token}` | 校验 `owner` 归属后幂等释放租约（整树杀进程并清理工作区与盒外 Vault） |
 | POST | `/rooms/{token}/exec` | 托管执行命令（支持 `async` 异步句柄、`idempotencyKey`、`queueTimeoutMs`） |
 | GET | `/rooms/{token}/exec/{execId}` | 查询托管执行状态（`running`/`completed`/`timeout`/`cancelled`/`expired`） |
 | POST | `/rooms/{token}/exec/{execId}/cancel` | 整棵进程组取消执行（幂等） |
-| `*` | `/rooms/{token}/{info,files*,shells*,env*,commands*,kill}` | 与顶层单房间完全同构的按房间子路由（`AgentOS` 传 `.../rooms/{token}` 作 `baseURL` 即可零改造接入） |
+| `*` | `/rooms/{token}/{info,files*,shells*,env*,credentials*,commands*,kill}` | 与顶层单房间完全同构的按房间子路由（`AgentOS` 传 `.../rooms/{token}` 作 `baseURL` 即可零改造接入） |
 
 ### 会话级 shell
 
@@ -90,9 +93,10 @@ docker compose up --build
 - 空闲超时默认 30 分钟（`idleTimeoutMs`；`0` 关闭）
 - 创建时并入房间级环境变量（见下）。同名键以本次 `path` / `export` 为准
 
-### 房间级环境变量
+### 房间级环境变量与盒外凭证代填（秘密门）
 
-持久保存在工作区 `.agentos/env.json`（权限 `0600`）。**v1 明文存储**，没有额外加密；保护靠文件权限和工作区卷的访问控制。与 `POST /shells` 的一次性 `export` 分开：房间变量会自动进之后新建的 shell 和一次性命令，不用每次再传。
+- **房间级环境变量（`/env`）**：持久保存在**盒外宿主机隔离 Vault 目录**（多租户 `<roomsRoot>/<roomId>/vault/env.json`，默认房间 `--vault-dir`，权限 `0600`；打开房间时自动平滑迁移并清除历史遗留工作区 `.agentos/env.json`），盒内进程与 `/files` 接口均无法读取原始 JSON 文件。房间变量会自动注入之后新建的 shell 和一次性命令。
+- **盒外受控出口凭证代填（`/credentials/{name}`，推荐用于高敏 Token）**：真实 `headerValue` 仅存于盒外 `vault/credentials.json`（`0600`），**永不进入工作区或子进程环境变量**。子进程仅收到无敏感信息的本地网关基址变量 `KEEL_EGRESS_<NAME>_URL=http://127.0.0.1:<port>/__keel_egress/<name>`；当盒内程序请求该网关时，宿主机 `EgressProxy` 在盒外剥离伪造头、代填真实请求头并发起端到端 HTTPS 请求（严格限定目标主机与路径前缀，且绝不跟随 `3xx` 跨域重定向泄漏凭证）。房间硬到期或释放时连同盒外 Vault 一并销毁。
 
 `GET /env` 与 `PUT /env` 的响应：
 

@@ -54,7 +54,8 @@ Flags (serve):
   --runtime              local | docker（部署形态；docker 镜像内默认 docker）
   --sandbox-mode         read-only | workspace-write | danger-full-access（默认 workspace-write）
   --paths                workspace | all（默认 workspace）
-  --workspace            默认单房间工作区根目录（与 --rooms-root 必须互不嵌套）
+  --workspace            默认单房间工作区根目录（与 --rooms-root / --vault-dir 必须互不嵌套）
+  --vault-dir            默认单房间盒外机密库目录（默认 $TMPDIR/keel-default-vault-<uid>）
   --rooms-root           多租户房间池根目录（默认 $TMPDIR/keel-rooms-<uid>；生产推荐 /var/lib/keel-sandbox/rooms）
   --max-rooms            最大活跃/休眠租约房间数（默认 32）
   --max-active-exec      宿主机全局最大并发命令执行数（默认 4）
@@ -103,12 +104,14 @@ func (m *multiFlag) Set(v string) error {
 
 func serveCmd(args []string) {
 	defaultRoomsRoot := filepath.Join(os.TempDir(), fmt.Sprintf("keel-rooms-%d", os.Getuid()))
+	defaultVaultDir := filepath.Join(os.TempDir(), fmt.Sprintf("keel-default-vault-%d", os.Getuid()))
 
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	runtimeMode := fs.String("runtime", envOr("KEEL_SANDBOX_MODE", "local"), "local | docker")
 	sandboxMode := fs.String("sandbox-mode", "workspace-write", "read-only | workspace-write | danger-full-access")
 	paths := fs.String("paths", "workspace", "workspace | all")
 	workspace := fs.String("workspace", ".", "default workspace root")
+	vaultDirFlag := fs.String("vault-dir", envOr("KEEL_SANDBOX_VAULT_DIR", defaultVaultDir), "host-only vault dir for default room")
 	roomsRoot := fs.String("rooms-root", envOr("KEEL_SANDBOX_ROOMS_ROOT", defaultRoomsRoot), "multi-tenant rooms root")
 	maxRooms := fs.Int("max-rooms", envInt("KEEL_SANDBOX_MAX_ROOMS", sandbox.DefaultMaxRooms), "max live/hibernated rooms")
 	maxActiveExec := fs.Int("max-active-exec", envInt("KEEL_SANDBOX_MAX_ACTIVE_EXEC", sandbox.DefaultMaxActiveExec), "host-wide max concurrent command executions")
@@ -151,6 +154,21 @@ func serveCmd(args []string) {
 	absRoomsRoot = sandbox.CanonicalPath(absRoomsRoot)
 
 	if err := validateDisjointRoots(ws, absRoomsRoot); err != nil {
+		log.Fatalf("目录隔离校验失败: %v", err)
+	}
+
+	absVaultDir, err := filepath.Abs(*vaultDirFlag)
+	if err != nil {
+		log.Fatalf("vault-dir: %v", err)
+	}
+	if err := os.MkdirAll(absVaultDir, 0o700); err != nil {
+		log.Fatalf("vault-dir mkdir: %v", err)
+	}
+	absVaultDir = sandbox.CanonicalPath(absVaultDir)
+	if err := validateDisjointRoots(ws, absVaultDir); err != nil {
+		log.Fatalf("目录隔离校验失败: %v", err)
+	}
+	if err := validateDisjointRoots(absRoomsRoot, absVaultDir); err != nil {
 		log.Fatalf("目录隔离校验失败: %v", err)
 	}
 
@@ -197,10 +215,11 @@ func serveCmd(args []string) {
 	sb, err := sandbox.Open(sandbox.CreateOptions{
 		RoomID:             "default",
 		WorkspaceRoot:      ws,
+		VaultDir:           absVaultDir,
 		Mode:               mode,
 		Paths:              pathPolicy,
 		ReadOnlyMounts:     allRoMounts,
-		DenyReadPaths:      []string{absRoomsRoot},
+		DenyReadPaths:      []string{absRoomsRoot, absVaultDir},
 		EgressAllowDomains: allEgressDomains,
 		Quota:              defaultQuota,
 		Cgroup:             cgroupRunner,
@@ -225,7 +244,7 @@ func serveCmd(args []string) {
 		DefaultMode:        mode,
 		DefaultPaths:       pathPolicy,
 		ReadOnlyMounts:     allRoMounts,
-		DenyReadPaths:      []string{ws},
+		DenyReadPaths:      []string{ws, absVaultDir},
 		EgressAllowDomains: allEgressDomains,
 		DefaultQuota:       defaultQuota,
 		Cgroup:             cgroupRunner,

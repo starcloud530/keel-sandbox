@@ -53,12 +53,13 @@ var safeHostEnvKeys = []string{
 
 // ChildEnvOptions controls clean environment construction for sandboxed processes.
 type ChildEnvOptions struct {
-	WorkspaceRoot string
-	TmpDir        string
-	ProxyURL      string
-	Room          map[string]string
-	PathOverride  string
-	Export        map[string]string
+	WorkspaceRoot   string
+	TmpDir          string
+	ProxyURL        string
+	CredentialNames []string
+	Room            map[string]string
+	PathOverride    string
+	Export          map[string]string
 }
 
 // BuildChildEnv constructs a sanitized child process environment without leaking host secrets
@@ -79,6 +80,9 @@ func BuildChildEnv(opts ChildEnvOptions) []string {
 	if opts.TmpDir != "" {
 		env = setEnv(env, "TMPDIR", opts.TmpDir)
 	}
+	if len(opts.CredentialNames) > 0 {
+		env = setEnv(env, "KEEL_EGRESS_CREDENTIAL_NAMES", strings.Join(opts.CredentialNames, ","))
+	}
 	if opts.ProxyURL != "" {
 		env = WithProxyEnv(env, opts.ProxyURL)
 	}
@@ -94,19 +98,40 @@ func BuildChildEnv(opts ChildEnvOptions) []string {
 	return env
 }
 
-// WithProxyEnv sets standard HTTP(S) proxy environment variables on env and clears NO_PROXY
-// so loopback/internal requests also traverse the controlled proxy (while kernel rules block raw bypass).
+// WithProxyEnv sets standard HTTP(S) proxy environment variables on env, clears NO_PROXY,
+// and materializes non-secret KEEL_EGRESS_<NAME>_URL local gateway endpoints for registered credentials.
 func WithProxyEnv(env []string, proxyURL string) []string {
 	if proxyURL == "" {
 		return env
 	}
+	trimmed := strings.TrimRight(proxyURL, "/")
 	env = setEnv(env, "HTTP_PROXY", proxyURL)
 	env = setEnv(env, "HTTPS_PROXY", proxyURL)
 	env = setEnv(env, "http_proxy", proxyURL)
 	env = setEnv(env, "https_proxy", proxyURL)
 	env = setEnv(env, "NO_PROXY", "")
 	env = setEnv(env, "no_proxy", "")
+	env = setEnv(env, "KEEL_EGRESS_GATEWAY_URL", trimmed+strings.TrimSuffix(EgressGatewayPrefix, "/"))
+	if rawNames := lookupEnvSlice(env, "KEEL_EGRESS_CREDENTIAL_NAMES"); rawNames != "" {
+		for _, name := range strings.Split(rawNames, ",") {
+			name = strings.TrimSpace(name)
+			if name == "" {
+				continue
+			}
+			env = setEnv(env, CredentialEnvVarName(name), trimmed+EgressGatewayPrefix+name)
+		}
+	}
 	return env
+}
+
+func lookupEnvSlice(env []string, key string) string {
+	prefix := key + "="
+	for _, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			return entry[len(prefix):]
+		}
+	}
+	return ""
 }
 
 // MergeEnv layers sanitized base environ, then room env, then optional PATH override, then shell export.
