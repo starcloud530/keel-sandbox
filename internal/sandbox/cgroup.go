@@ -127,7 +127,7 @@ func ProbeCgroupRunner(require bool) (*CgroupRunner, error) {
 	}
 
 	if require {
-		return nil, fmt.Errorf("Linux cgroup v2 瞬态 scope 自检失败（Fail-Closed）: %w", lastErr)
+		return nil, fmt.Errorf("检测 Linux cgroup v2 瞬态 scope 失败（Fail-Closed）: %w", lastErr)
 	}
 	return &CgroupRunner{mode: CgroupModeNone}, nil
 }
