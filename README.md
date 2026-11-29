@@ -74,6 +74,14 @@ docker compose up --build
 | GET | `/commands/jobs/{id}/output` | 取作业增量输出 |
 | DELETE | `/commands/jobs/{id}` | 停作业 |
 | POST | `/kill` | 收掉作业与全部活 shell，关闭房间 |
+| POST | `/rooms` | 分配多租户独立房间租约（返回高熵不透明 `leaseToken`） |
+| GET | `/rooms/{token}` | 查询租约状态（`active` / `hibernated` / `expired` / `released`）与剩余 TTL |
+| POST | `/rooms/{token}/renew` | 心跳续租（已到期/已释放租约拒绝复活，返回 `410`） |
+| DELETE | `/rooms/{token}` | 校验 `owner` 归属后幂等释放租约（整树杀进程并清理工作区） |
+| POST | `/rooms/{token}/exec` | 托管执行命令（支持 `async` 异步句柄、`idempotencyKey`、`queueTimeoutMs`） |
+| GET | `/rooms/{token}/exec/{execId}` | 查询托管执行状态（`running`/`completed`/`timeout`/`cancelled`/`expired`） |
+| POST | `/rooms/{token}/exec/{execId}/cancel` | 整棵进程组取消执行（幂等） |
+| `*` | `/rooms/{token}/{info,files*,shells*,env*,commands*,kill}` | 与顶层单房间完全同构的按房间子路由（`AgentOS` 传 `.../rooms/{token}` 作 `baseURL` 即可零改造接入） |
 
 ### 会话级 shell
 

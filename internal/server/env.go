@@ -7,8 +7,8 @@ import (
 	"github.com/starcloud530/keel-sandbox/internal/sandbox"
 )
 
-func (s *Server) handleGetEnv(w http.ResponseWriter, _ *http.Request) {
-	view, err := s.cfg.Sandbox.Env.Get()
+func (s *Server) handleGetEnv(w http.ResponseWriter, r *http.Request) {
+	view, err := s.roomOf(r).Env.Get()
 	if err != nil {
 		writeEnvErr(w, err)
 		return
@@ -30,7 +30,7 @@ func (s *Server) handlePutEnv(w http.ResponseWriter, r *http.Request) {
 	if hasSecrets {
 		secrets = *body.Secrets
 	}
-	view, err := s.cfg.Sandbox.Env.Upsert(body.Vars, secrets, hasSecrets)
+	view, err := s.roomOf(r).Env.Upsert(body.Vars, secrets, hasSecrets)
 	if err != nil {
 		writeEnvErr(w, err)
 		return
@@ -56,7 +56,7 @@ func (s *Server) handlePutEnvKey(w http.ResponseWriter, r *http.Request) {
 	if body.Secret != nil {
 		secret = *body.Secret
 	}
-	res, err := s.cfg.Sandbox.Env.Set(key, *body.Value, secret)
+	res, err := s.roomOf(r).Env.Set(key, *body.Value, secret)
 	if err != nil {
 		writeEnvErr(w, err)
 		return
@@ -66,7 +66,7 @@ func (s *Server) handlePutEnvKey(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteEnvKey(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if err := s.cfg.Sandbox.Env.Delete(key); err != nil {
+	if err := s.roomOf(r).Env.Delete(key); err != nil {
 		writeEnvErr(w, err)
 		return
 	}

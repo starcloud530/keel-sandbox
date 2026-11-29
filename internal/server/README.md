@@ -21,6 +21,7 @@ HTTP 适配、技能拉取规则，以及对应的 `*_test.go`。请求校验和
 | 文件 | 内容 |
 |------|------|
 | `server.go` | 路由、鉴权、监听 |
+| `rooms_handlers.go` | 多租户 `/rooms` 租约生命周期、`/exec` & `/cancel` 与 `/rooms/{token}/...` 同构子路由 |
 | `handlers.go` | 文件、shell、命令、作业、kill |
 | `env.go` | `/env` |
 | `submit.go` | `POST /files/submit` |

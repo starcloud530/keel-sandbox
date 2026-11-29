@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"net/http"
 	"strings"
+
+	"github.com/starcloud530/keel-sandbox/internal/sandbox"
 )
 
 type submitRequest struct {
@@ -27,7 +29,7 @@ func (s *Server) handleSubmitFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	res, err := s.submitFile(r.Context(), body)
+	res, err := s.submitFile(r.Context(), s.roomOf(r), body)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -35,7 +37,7 @@ func (s *Server) handleSubmitFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-func (s *Server) submitFile(ctx context.Context, body submitRequest) (submitResponse, error) {
+func (s *Server) submitFile(ctx context.Context, sb *sandbox.Sandbox, body submitRequest) (submitResponse, error) {
 	if strings.TrimSpace(body.Path) == "" {
 		return submitResponse{}, simpleError("缺少字符串参数 path")
 	}
@@ -63,7 +65,7 @@ func (s *Server) submitFile(ctx context.Context, body submitRequest) (submitResp
 	if err != nil {
 		return submitResponse{}, err
 	}
-	if expect != "" && s.sameAndPresent(rel, expect) {
+	if expect != "" && s.sameAndPresent(sb, rel, expect) {
 		return submitResponse{Path: rel, Hash: expect, Skipped: true}, nil
 	}
 	var content []byte
@@ -75,7 +77,7 @@ func (s *Server) submitFile(ctx context.Context, body submitRequest) (submitResp
 	if err != nil {
 		return submitResponse{}, err
 	}
-	actual, err := s.writeSkillFile(rel, content, expect)
+	actual, err := s.writeSkillFile(sb, rel, content, expect)
 	if err != nil {
 		return submitResponse{}, err
 	}

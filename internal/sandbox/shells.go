@@ -404,6 +404,12 @@ func (s *Shells) RunIn(ctx context.Context, shellID, command string, opts Comman
 		return CommandResult{}, err
 	}
 
+	releaseSlots, err := s.exec.AcquireSlots(ctx, opts.QueueTimeout)
+	if err != nil {
+		return CommandResult{}, err
+	}
+	defer releaseSlots()
+
 	runCommand := command
 	if opts.Cwd != "" {
 		resolved, err := ResolveSandboxPath(s.exec.spec.Paths, s.exec.spec.WorkspaceRoot, opts.Cwd)

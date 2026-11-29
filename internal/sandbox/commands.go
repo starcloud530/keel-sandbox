@@ -108,6 +108,19 @@ func (c *Commands) Run(ctx context.Context, command string, opts CommandRunOptio
 		defer cancel()
 	}
 
+	releaseSlots, err := c.exec.AcquireSlots(runCtx, opts.QueueTimeout)
+	if err != nil {
+		if runCtx.Err() == context.DeadlineExceeded && opts.TimeoutMs != nil && *opts.TimeoutMs > 0 {
+			return CommandResult{
+				Stderr:   fmt.Sprintf("等待执行槽位超时 %dms", *opts.TimeoutMs),
+				ExitCode: 1,
+				Signal:   "timeout",
+			}, nil
+		}
+		return CommandResult{}, err
+	}
+	defer releaseSlots()
+
 	room, err := c.roomEnv()
 	if err != nil {
 		return CommandResult{}, err
@@ -237,6 +250,13 @@ func (c *Commands) GetJob(id string) (*Job, bool) {
 	defer c.mu.Unlock()
 	j, ok := c.jobs[id]
 	return j, ok
+}
+
+// ActiveJobCount returns the number of currently running background jobs.
+func (c *Commands) ActiveJobCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.jobs)
 }
 
 // KillAll stops background jobs.

@@ -46,9 +46,9 @@ func (s *Server) handleSkill(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	res, err := s.runSkill(r.Context(), body.Command, files)
+	res, err := s.runSkill(r.Context(), s.roomOf(r), body.Command, files)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeRoomOrBusyErr(w, err, http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -97,9 +97,9 @@ func parseSkillFiles(raw []struct {
 	return out, nil
 }
 
-func (s *Server) runSkill(ctx context.Context, command string, files []skillFile) (sandbox.CommandResult, error) {
+func (s *Server) runSkill(ctx context.Context, sb *sandbox.Sandbox, command string, files []skillFile) (sandbox.CommandResult, error) {
 	for _, file := range files {
-		got, present := s.diskHash(file.Path)
+		got, present := s.diskHash(sb, file.Path)
 		if present && got == file.Hash {
 			continue
 		}
@@ -113,11 +113,11 @@ func (s *Server) runSkill(ctx context.Context, command string, files []skillFile
 		if err != nil {
 			return sandbox.CommandResult{}, err
 		}
-		if _, err := s.writeSkillFile(file.Path, content, file.Hash); err != nil {
+		if _, err := s.writeSkillFile(sb, file.Path, content, file.Hash); err != nil {
 			return sandbox.CommandResult{}, err
 		}
 	}
-	return s.cfg.Sandbox.Commands.Run(ctx, command, sandbox.CommandRunOptions{})
+	return sb.Commands.Run(ctx, command, sandbox.CommandRunOptions{})
 }
 
 func (s *Server) loadAllowed(ctx context.Context, raw string, headers http.Header, httpOnly bool) ([]byte, error) {
@@ -172,8 +172,8 @@ func (s *Server) maxFileBytes() int {
 }
 
 // diskHash is the skip key: same sha256 already on disk means do not transfer again.
-func (s *Server) diskHash(rel string) (string, bool) {
-	resolved, err := sandbox.ResolveInWorkspace(s.cfg.Sandbox.WorkspaceRoot, rel)
+func (s *Server) diskHash(sb *sandbox.Sandbox, rel string) (string, bool) {
+	resolved, err := sandbox.ResolveInWorkspace(sb.WorkspaceRoot, rel)
 	if err != nil {
 		return "", false
 	}
@@ -193,21 +193,21 @@ func (s *Server) diskHash(rel string) (string, bool) {
 	return hex.EncodeToString(sum.Sum(nil)), true
 }
 
-func (s *Server) sameAndPresent(path, hash string) bool {
+func (s *Server) sameAndPresent(sb *sandbox.Sandbox, path, hash string) bool {
 	if hash == "" {
 		return false
 	}
-	got, ok := s.diskHash(path)
+	got, ok := s.diskHash(sb, path)
 	return ok && got == hash
 }
 
-func (s *Server) writeSkillFile(rel string, content []byte, expect string) (string, error) {
+func (s *Server) writeSkillFile(sb *sandbox.Sandbox, rel string, content []byte, expect string) (string, error) {
 	sum := sha256.Sum256(content)
 	actual := hex.EncodeToString(sum[:])
 	if expect != "" && canonHash(expect) != actual {
 		return "", fmt.Errorf("哈希不符 %s", rel)
 	}
-	if err := s.cfg.Sandbox.Files.WriteBytes(rel, content, ""); err != nil {
+	if err := sb.Files.WriteBytes(rel, content, ""); err != nil {
 		return "", err
 	}
 	return actual, nil
