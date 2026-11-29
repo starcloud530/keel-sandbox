@@ -55,10 +55,6 @@ type EnvStore struct {
 	mu       sync.Mutex
 }
 
-func newEnvStore(workspaceRoot string) *EnvStore {
-	return newEnvStoreWithVault("", workspaceRoot)
-}
-
 func newEnvStoreWithVault(vaultDir, workspaceRoot string) *EnvStore {
 	targetPath := filepath.Join(workspaceRoot, filepath.FromSlash(EnvStoreFile))
 	if strings.TrimSpace(vaultDir) != "" {
