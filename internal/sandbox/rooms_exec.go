@@ -296,11 +296,15 @@ func (m *RoomManager) openEntrySandboxLocked(entry *roomEntry) error {
 	sb, err := Open(CreateOptions{
 		RoomID:             entry.meta.RoomID,
 		WorkspaceRoot:      entry.workspaceDir,
+		VaultDir:           filepath.Join(entry.roomDir, "vault"),
 		Mode:               entry.meta.Mode,
 		Paths:              entry.meta.Paths,
 		ReadOnlyMounts:     m.cfg.ReadOnlyMounts,
 		DenyReadPaths:      denyReads,
 		EgressAllowDomains: entry.meta.EgressAllowDomains,
+		EgressTLSConfig:    m.cfg.EgressTLSConfig,
+		EgressLookupIP:     m.cfg.EgressLookupIP,
+		EgressDialTCP:      m.cfg.EgressDialTCP,
 		Quota:              entry.meta.Quota,
 		Cgroup:             m.cfg.Cgroup,
 		HostGate:           m.cfg.HostGate,
@@ -334,6 +338,7 @@ func (m *RoomManager) transitionLockedToTerminal(entry *roomEntry, terminal Room
 		m.cfg.Cgroup.KillRoomScopes(entry.meta.RoomID)
 	}
 	_ = os.RemoveAll(entry.workspaceDir)
+	_ = os.RemoveAll(filepath.Join(entry.roomDir, "vault"))
 	entry.meta.Status = terminal
 	entry.meta.UpdatedAt = now.Format(time.RFC3339Nano)
 	_ = writeRoomMeta(filepath.Join(entry.roomDir, "meta.json"), entry.meta)

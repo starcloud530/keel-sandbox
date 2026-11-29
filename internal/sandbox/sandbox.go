@@ -19,6 +19,7 @@ type roomExec struct {
 	cgroup   *CgroupRunner
 	roomSlot *RoomSlot
 	hostGate *ExecGate
+	creds    *CredentialStore
 	tmpDir   string
 	proxyURL string // non-empty when host TCP proxy is used directly (Seatbelt / fallback)
 }
@@ -43,13 +44,18 @@ func (r *roomExec) AcquireSlots(ctx context.Context, queueTimeout *time.Duration
 }
 
 func (r *roomExec) ChildEnv(room map[string]string, pathOverride string, export map[string]string) []string {
+	var credNames []string
+	if r.creds != nil {
+		credNames = r.creds.Names()
+	}
 	return BuildChildEnv(ChildEnvOptions{
-		WorkspaceRoot: r.spec.WorkspaceRoot,
-		TmpDir:        r.tmpDir,
-		ProxyURL:      r.proxyURL,
-		Room:          room,
-		PathOverride:  pathOverride,
-		Export:        export,
+		WorkspaceRoot:   r.spec.WorkspaceRoot,
+		TmpDir:          r.tmpDir,
+		ProxyURL:        r.proxyURL,
+		CredentialNames: credNames,
+		Room:            room,
+		PathOverride:    pathOverride,
+		Export:          export,
 	})
 }
 
@@ -59,6 +65,7 @@ type Sandbox struct {
 	Mode               Mode
 	Paths              Paths
 	WorkspaceRoot      string
+	VaultDir           string
 	Runtime            string // local | docker
 	Version            string
 	AllowFallback      bool
@@ -67,14 +74,16 @@ type Sandbox struct {
 	Quota              QuotaSpec
 	MultiRoomEnabled   bool
 
-	Files    *Files
-	Commands *Commands
-	Shells   *Shells
-	Env      *EnvStore
+	Files       *Files
+	Commands    *Commands
+	Shells      *Shells
+	Env         *EnvStore
+	Credentials *CredentialStore
 
-	confiner Confiner
-	cgroup   *CgroupRunner
-	egress   *EgressProxy
+	confiner     Confiner
+	cgroup       *CgroupRunner
+	egress       *EgressProxy
+	tempVaultDir string
 
 	mu    sync.Mutex
 	alive bool
@@ -120,6 +129,35 @@ func Open(opts CreateOptions) (*Sandbox, error) {
 	if roomID == "" {
 		roomID = newShellID()
 	}
+
+	var vaultDir, tempVaultDir string
+	if strings.TrimSpace(opts.VaultDir) != "" {
+		if err := os.MkdirAll(opts.VaultDir, 0o700); err != nil {
+			return nil, fmt.Errorf("创建盒外机密库目录失败: %w", err)
+		}
+		vaultDir = CanonicalPath(opts.VaultDir)
+		if isInside(vaultDir, ws) || isInside(ws, vaultDir) {
+			return nil, fmt.Errorf("盒外机密库目录 (%s) 严禁与工作区 (%s) 重叠或嵌套", vaultDir, ws)
+		}
+	} else {
+		tv, err := os.MkdirTemp(os.TempDir(), "keel-vault-"+shortToken(roomID)+"-")
+		if err != nil {
+			return nil, fmt.Errorf("创建临时盒外机密库失败: %w", err)
+		}
+		if err := os.Chmod(tv, 0o700); err != nil {
+			_ = os.RemoveAll(tv)
+			return nil, err
+		}
+		tempVaultDir = CanonicalPath(tv)
+		vaultDir = tempVaultDir
+	}
+	cleanupTempVault := func() {
+		if tempVaultDir != "" {
+			_ = os.RemoveAll(tempVaultDir)
+		}
+	}
+
+	credStore := newCredentialStore(vaultDir)
 	quota := opts.Quota.Normalize(DefaultQuotaSpec())
 	var egress *EgressProxy
 	var sockPath, sockDir string
@@ -131,19 +169,25 @@ func Open(opts CreateOptions) (*Sandbox, error) {
 		if wantUnix {
 			sockPath, sockDir, err = NewPrivateUnixSocketPath(roomID)
 			if err != nil {
+				cleanupTempVault()
 				return nil, fmt.Errorf("创建出口代理通道失败: %w", err)
 			}
 		}
 		egress, err = StartEgressProxy(EgressConfig{
-			AllowDomains: allowDomains,
-			ListenUnix:   sockPath,
-			CleanupDir:   sockDir,
-			ListenTCP:    wantTCP,
+			AllowDomains:    allowDomains,
+			ListenUnix:      sockPath,
+			CleanupDir:      sockDir,
+			ListenTCP:       wantTCP,
+			Credentials:     credStore,
+			TLSClientConfig: opts.EgressTLSConfig,
+			LookupIP:        opts.EgressLookupIP,
+			DialTCP:         opts.EgressDialTCP,
 		})
 		if err != nil {
 			if sockDir != "" {
 				_ = os.RemoveAll(sockDir)
 			}
+			cleanupTempVault()
 			return nil, err
 		}
 	}
@@ -153,12 +197,16 @@ func Open(opts CreateOptions) (*Sandbox, error) {
 		bridgeBin = registeredBridgeBin
 	}
 
+	denyReads := make([]string, 0, len(opts.DenyReadPaths)+1)
+	denyReads = append(denyReads, opts.DenyReadPaths...)
+	denyReads = append(denyReads, vaultDir)
+
 	spec := ConfineSpec{
 		Mode:           mode,
 		Paths:          paths,
 		WorkspaceRoot:  ws,
 		ReadOnlyMounts: roMounts,
-		DenyReadPaths:  opts.DenyReadPaths,
+		DenyReadPaths:  denyReads,
 		ProxyUnixSock:  egress.UnixSocket(),
 		ProxyTCPPort:   egress.TCPPort(),
 		BridgeBin:      bridgeBin,
@@ -167,6 +215,7 @@ func Open(opts CreateOptions) (*Sandbox, error) {
 	confiner, err := NewConfiner(spec, opts.AllowFallback)
 	if err != nil {
 		egress.Close()
+		cleanupTempVault()
 		return nil, err
 	}
 
@@ -183,6 +232,7 @@ func Open(opts CreateOptions) (*Sandbox, error) {
 		cgroup:   opts.Cgroup,
 		roomSlot: NewRoomSlot(),
 		hostGate: opts.HostGate,
+		creds:    credStore,
 		tmpDir:   roomTmp,
 		proxyURL: proxyURL,
 	}
@@ -192,6 +242,7 @@ func Open(opts CreateOptions) (*Sandbox, error) {
 		Mode:               mode,
 		Paths:              paths,
 		WorkspaceRoot:      ws,
+		VaultDir:           vaultDir,
 		AllowFallback:      opts.AllowFallback,
 		ReadOnlyMounts:     roMounts,
 		EgressAllowDomains: allowDomains,
@@ -199,6 +250,7 @@ func Open(opts CreateOptions) (*Sandbox, error) {
 		confiner:           confiner,
 		cgroup:             opts.Cgroup,
 		egress:             egress,
+		tempVaultDir:       tempVaultDir,
 		alive:              true,
 	}
 	assertAlive := func() error {
@@ -209,7 +261,8 @@ func Open(opts CreateOptions) (*Sandbox, error) {
 		}
 		return nil
 	}
-	sb.Env = newEnvStore(ws)
+	sb.Env = newEnvStoreWithVault(vaultDir, ws)
+	sb.Credentials = credStore
 	sb.Shells = newShells(execCfg, assertAlive, opts.Approve, sb.Env)
 	sb.Commands = newCommands(execCfg, assertAlive, sb.Shells, opts.Approve, sb.Env)
 	sb.Files = newFiles(mode, paths, ws, assertAlive, sb.Shells.CwdOf, opts.Approve)
@@ -263,12 +316,14 @@ func (s *Sandbox) Info() Info {
 		EgressAllowDomains: s.EgressAllowDomains,
 		Runtimes:           DetectToolRuntimes(),
 		Capabilities: Capabilities{
-			EnvStore:    true,
-			EgressProxy: s.egress != nil,
-			CgroupV2:    cgroupAvail,
-			MultiRoom:   s.MultiRoomEnabled,
+			EnvStore:         true,
+			EgressProxy:      s.egress != nil,
+			CredentialBroker: s.egress != nil && s.Credentials != nil,
+			CgroupV2:         cgroupAvail,
+			MultiRoom:        s.MultiRoomEnabled,
 		},
-		EnvKeyCount: s.envKeyCount(),
+		EnvKeyCount:     s.envKeyCount(),
+		CredentialCount: s.credentialCount(),
 	}
 	return info
 }
@@ -278,6 +333,13 @@ func (s *Sandbox) envKeyCount() int {
 		return 0
 	}
 	return s.Env.Count()
+}
+
+func (s *Sandbox) credentialCount() int {
+	if s.Credentials == nil {
+		return 0
+	}
+	return s.Credentials.Count()
 }
 
 // Kill stops jobs, shells, and the room egress proxy, then closes the room.
@@ -295,4 +357,7 @@ func (s *Sandbox) Kill() {
 		s.cgroup.KillRoomScopes(s.ID)
 	}
 	s.egress.Close()
+	if s.tempVaultDir != "" {
+		_ = os.RemoveAll(s.tempVaultDir)
+	}
 }

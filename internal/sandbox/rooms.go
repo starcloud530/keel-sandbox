@@ -2,9 +2,12 @@ package sandbox
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,6 +105,9 @@ type RoomManagerConfig struct {
 	BridgeBin          string
 	AllowFallback      bool
 	Approve            Approver
+	EgressTLSConfig    *tls.Config
+	EgressLookupIP     func(ctx context.Context, host string) ([]netip.Addr, error)
+	EgressDialTCP      func(ctx context.Context, addr netip.AddrPort) (net.Conn, error)
 	Now                func() time.Time
 }
 
@@ -269,6 +275,7 @@ func (m *RoomManager) reconcileOnStartup() error {
 			}
 			entry.meta.UpdatedAt = now.Format(time.RFC3339Nano)
 			_ = os.RemoveAll(wsDir)
+			_ = os.RemoveAll(filepath.Join(roomDir, "vault"))
 			_ = writeRoomMeta(metaPath, entry.meta)
 			m.byHash[meta.TokenHash] = entry
 			continue
@@ -278,6 +285,7 @@ func (m *RoomManager) reconcileOnStartup() error {
 		if st, err := os.Stat(wsDir); err != nil || !st.IsDir() {
 			entry.meta.Status = RoomStatusExpired
 			entry.meta.UpdatedAt = now.Format(time.RFC3339Nano)
+			_ = os.RemoveAll(filepath.Join(roomDir, "vault"))
 			_ = writeRoomMeta(metaPath, entry.meta)
 			m.byHash[meta.TokenHash] = entry
 			continue

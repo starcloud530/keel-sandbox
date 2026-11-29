@@ -10,30 +10,49 @@ import (
 
 func TestEnvStoreRoundTripAndRestart(t *testing.T) {
 	dir := t.TempDir()
-	sb, err := Open(CreateOptions{WorkspaceRoot: dir, AllowFallback: true})
+	vaultDir := t.TempDir()
+
+	// Seed a legacy in-workspace .agentos/env.json and verify automatic migration + removal.
+	legacyFile := filepath.Join(dir, filepath.FromSlash(EnvStoreFile))
+	if err := os.MkdirAll(filepath.Dir(legacyFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacyFile, []byte(`{"vars":{"LEGACY":"migrated"},"secrets":["LEGACY"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sb, err := Open(CreateOptions{WorkspaceRoot: dir, VaultDir: vaultDir, AllowFallback: true})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Stat(legacyFile); !os.IsNotExist(err) {
+		t.Fatal("expected legacy in-workspace .agentos/env.json to be removed upon migration")
 	}
 
 	view, err := sb.Env.Upsert(map[string]string{"FOO": "1", "BAR": "2"}, []string{"BAR"}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if view.Vars["FOO"] != "1" || view.Vars["BAR"] != EnvRedacted {
+	if view.Vars["FOO"] != "1" || view.Vars["BAR"] != EnvRedacted || view.Vars["LEGACY"] != EnvRedacted {
 		t.Fatalf("redacted view: %+v", view)
 	}
-	if len(view.Secrets) != 1 || view.Secrets[0] != "BAR" {
+	if len(view.Secrets) != 2 || view.Secrets[0] != "BAR" || view.Secrets[1] != "LEGACY" {
 		t.Fatalf("secrets: %+v", view.Secrets)
 	}
 
-	raw, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(EnvStoreFile)))
+	// Secret file lives strictly inside the out-of-sandbox vaultDir (mode 0600), NEVER inside workspace dir.
+	if _, err := os.Stat(legacyFile); !os.IsNotExist(err) {
+		t.Fatal("SECURITY FAILURE: env.json reappeared inside workspace")
+	}
+	vaultEnvFile := filepath.Join(vaultDir, "env.json")
+	raw, err := os.ReadFile(vaultEnvFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(raw), `"BAR": "2"`) {
-		t.Fatalf("plaintext missing on disk: %s", raw)
+		t.Fatalf("plaintext missing in host vault: %s", raw)
 	}
-	fi, err := os.Stat(filepath.Join(dir, filepath.FromSlash(EnvStoreFile)))
+	fi, err := os.Stat(vaultEnvFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +93,7 @@ func TestEnvStoreRoundTripAndRestart(t *testing.T) {
 
 	sb.Kill()
 
-	sb2, err := Open(CreateOptions{WorkspaceRoot: dir, AllowFallback: true})
+	sb2, err := Open(CreateOptions{WorkspaceRoot: dir, VaultDir: vaultDir, AllowFallback: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +109,7 @@ func TestEnvStoreRoundTripAndRestart(t *testing.T) {
 		t.Fatal("deleted key survived restart")
 	}
 	info := sb2.Info()
-	if !info.Capabilities.EnvStore || info.EnvKeyCount != 2 {
+	if !info.Capabilities.EnvStore || info.EnvKeyCount != 3 {
 		t.Fatalf("info: %+v", info)
 	}
 }

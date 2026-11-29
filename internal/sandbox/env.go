@@ -48,19 +48,44 @@ type envDoc struct {
 	Secrets []string          `json:"secrets"`
 }
 
-// EnvStore persists a room-wide KEY=VALUE map under the workspace.
-// Values are plaintext; the file mode is 0600.
+// EnvStore persists a room-wide KEY=VALUE map inside an out-of-sandbox host vault directory
+// (mode 0600) so sandboxed processes cannot read raw secret files from the workspace.
 type EnvStore struct {
-	root string
-	mu   sync.Mutex
+	filePath string
+	mu       sync.Mutex
 }
 
-func newEnvStore(workspaceRoot string) *EnvStore {
-	return &EnvStore{root: workspaceRoot}
+func newEnvStoreWithVault(vaultDir, workspaceRoot string) *EnvStore {
+	targetPath := filepath.Join(workspaceRoot, filepath.FromSlash(EnvStoreFile))
+	if strings.TrimSpace(vaultDir) != "" {
+		targetPath = filepath.Join(vaultDir, "env.json")
+		migrateLegacyWorkspaceEnv(workspaceRoot, targetPath)
+	}
+	return &EnvStore{filePath: targetPath}
+}
+
+func migrateLegacyWorkspaceEnv(workspaceRoot, vaultEnvPath string) {
+	if strings.TrimSpace(workspaceRoot) == "" {
+		return
+	}
+	legacyPath := filepath.Join(workspaceRoot, filepath.FromSlash(EnvStoreFile))
+	if CanonicalPath(legacyPath) == CanonicalPath(vaultEnvPath) {
+		return
+	}
+	raw, err := os.ReadFile(legacyPath)
+	if err != nil {
+		return
+	}
+	if _, statErr := os.Stat(vaultEnvPath); os.IsNotExist(statErr) {
+		if mkErr := os.MkdirAll(filepath.Dir(vaultEnvPath), 0o700); mkErr == nil {
+			_ = os.WriteFile(vaultEnvPath, raw, 0o600)
+		}
+	}
+	_ = os.Remove(legacyPath)
 }
 
 func (e *EnvStore) path() string {
-	return filepath.Join(e.root, filepath.FromSlash(EnvStoreFile))
+	return e.filePath
 }
 
 // Get returns the map with secret values replaced by EnvRedacted.

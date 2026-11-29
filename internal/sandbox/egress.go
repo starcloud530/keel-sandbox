@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -31,6 +32,10 @@ type EgressConfig struct {
 	CleanupDir string
 	// ListenTCP binds 127.0.0.1:0 when true (used by macOS Seatbelt and local controlled proxy).
 	ListenTCP bool
+	// Credentials optional out-of-sandbox credential store for /__keel_egress/{name} header brokering.
+	Credentials *CredentialStore
+	// TLSClientConfig optional custom TLS root CAs for outbound gateway requests (tests).
+	TLSClientConfig *tls.Config
 	// LookupIP optional override for DNS resolution in tests.
 	LookupIP func(ctx context.Context, host string) ([]netip.Addr, error)
 	// DialTCP optional raw dialer after IP validation (for deterministic tests without real external network).
@@ -87,6 +92,7 @@ func StartEgressProxy(cfg EgressConfig) (*EgressProxy, error) {
 	}
 	transport := &http.Transport{
 		DialContext:           p.safeDialContext,
+		TLSClientConfig:       cfg.TLSClientConfig,
 		ForceAttemptHTTP2:     false,
 		MaxIdleConns:          64,
 		IdleConnTimeout:       30 * time.Second,
@@ -184,6 +190,10 @@ func (p *EgressProxy) Close() {
 func (p *EgressProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodConnect {
 		p.handleConnect(w, r)
+		return
+	}
+	if isGatewayLoopbackRequest(r) {
+		p.handleCredentialGateway(w, r)
 		return
 	}
 	p.handleHTTP(w, r)

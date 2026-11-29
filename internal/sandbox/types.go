@@ -1,6 +1,12 @@
 package sandbox
 
-import "time"
+import (
+	"context"
+	"crypto/tls"
+	"net"
+	"net/netip"
+	"time"
+)
 
 // Mode mirrors Keel SandboxMode.
 type Mode string
@@ -143,14 +149,16 @@ type Info struct {
 	Runtimes           map[string]any `json:"runtimes,omitempty"`
 	Capabilities       Capabilities   `json:"capabilities"`
 	EnvKeyCount        int            `json:"envKeyCount"`
+	CredentialCount    int            `json:"credentialCount,omitempty"`
 }
 
 // Capabilities is the feature flags block on GET /info.
 type Capabilities struct {
-	EnvStore    bool `json:"envStore"`
-	EgressProxy bool `json:"egressProxy,omitempty"`
-	CgroupV2    bool `json:"cgroupV2,omitempty"`
-	MultiRoom   bool `json:"multiRoom,omitempty"`
+	EnvStore         bool `json:"envStore"`
+	EgressProxy      bool `json:"egressProxy,omitempty"`
+	CredentialBroker bool `json:"credentialBroker,omitempty"`
+	CgroupV2         bool `json:"cgroupV2,omitempty"`
+	MultiRoom        bool `json:"multiRoom,omitempty"`
 }
 
 // CreateOptions for opening a sandbox room.
@@ -158,14 +166,21 @@ type CreateOptions struct {
 	// RoomID optionally pins a stable room identifier (used when waking a hibernated lease).
 	RoomID        string
 	WorkspaceRoot string
-	Mode          Mode
-	Paths         Paths
+	// VaultDir optional persistent host-only directory outside WorkspaceRoot for storing room env & outbound credentials.
+	// When empty, Open allocates a private temporary 0700 host vault directory cleaned up on Kill().
+	VaultDir string
+	Mode     Mode
+	Paths    Paths
 	// ReadOnlyMounts lists additional host directories mounted read-only inside the sandbox.
 	ReadOnlyMounts []string
 	// DenyReadPaths lists host directory trees explicitly blocked from reading inside Seatbelt (except WorkspaceRoot itself).
 	DenyReadPaths []string
 	// EgressAllowDomains restricts outbound hosts via the controlled egress proxy when non-empty.
 	EgressAllowDomains []string
+	// Optional deterministic egress transport hooks for security/gateway tests.
+	EgressTLSConfig *tls.Config
+	EgressLookupIP  func(ctx context.Context, host string) ([]netip.Addr, error)
+	EgressDialTCP   func(ctx context.Context, addr netip.AddrPort) (net.Conn, error)
 	// Quota sets optional Linux cgroup v2 per-room ceilings when Cgroup is active.
 	Quota QuotaSpec
 	// Cgroup wraps room executions in transient systemd cgroup v2 scopes when available.

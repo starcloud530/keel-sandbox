@@ -24,6 +24,7 @@ HTTP 适配、技能拉取规则，以及对应的 `*_test.go`。请求校验和
 | `rooms_handlers.go` | 多租户 `/rooms` 租约生命周期、`/exec` & `/cancel` 与 `/rooms/{token}/...` 同构子路由 |
 | `handlers.go` | 文件、shell、命令、作业、kill |
 | `env.go` | `/env` |
+| `credentials_handlers.go` | `/credentials` 与 `/rooms/{token}/credentials` 盒外凭证代填规则管理 |
 | `submit.go` | `POST /files/submit` |
 | `skill.go` | `POST /commands/skill` |
 | `fetch.go` | URL 与本地前缀白名单、体积限制 |

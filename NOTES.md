@@ -19,7 +19,9 @@
 | `POST /files/submit` | `bytes`（base64）或白名单 `url`；可选 sha256 跳过；`headers` 仅 `Authorization` / `X-Amz-*`；拒绝 `file://` 与本机路径 |
 | `POST /commands/skill` | 已提交文件用 path+hash 执行；旧 payload（path+url+hash，含白名单本地路径）仍可用。`--skill-allow-prefix` / `KEEL_SANDBOX_SKILL_ALLOW_PREFIXES` |
 | `POST/GET /shells` | create / list；PATH/`export`/`init`/`idleTimeoutMs`；元数据 `.agentos/shells/`。创建时并入房间 env（`export` 优先）；已有 shell 的 `run` 不再合并 |
-| `GET/PUT /env`、`PUT/DELETE /env/{key}` | 房间级 KEY=VALUE，`.agentos/env.json`（0600，明文）。secret 读接口打码为 `***`。一次性命令与新建 shell 自动注入 |
+| `GET/PUT /env`、`PUT/DELETE /env/{key}` | 房间级 KEY=VALUE，存放于盒外宿主机 `vault/env.json`（0600；自动迁移清理历史工作区 `.agentos/env.json`）。secret 读接口打码为 `***` |
+| `GET /credentials`、`PUT/DELETE /credentials/{name}` | 盒外受控出口凭证代填规则（`vault/credentials.json`，密钥永不进盒，经 `EgressProxy` `/__keel_egress/{name}` 按绑定域名代填） |
+| `POST /rooms`、`GET/DELETE /rooms/{token}`、`POST .../renew`、`.../exec` | 多租户房间池（256-bit 不透明句柄 SHA-256 哈希落盘、软休眠唤醒、硬到期禁静默重建、同构子路由 `/rooms/{token}/...`） |
 | `POST /commands/jobs` + output + DELETE | 后台作业 |
 | `POST /kill` | 收掉作业与会话 shell |
 | API key | `KEEL_SANDBOX_API_KEY` 或 `AGENTOS_SANDBOX_API_KEY`；Bearer / `X-Api-Key` |
