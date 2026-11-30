@@ -90,6 +90,7 @@ docker compose up --build
 
 - **前后台双通道解耦**：后台任务（`POST /rooms/{token}/exec` 带 `async:true` 与 `POST /commands/jobs`）使用独立的后台槽位（`--max-bg-per-room` 默认 `3` / `code="room_bg_busy"`、`--max-active-bg` 默认 `12` / `code="bg_busy"`，满额默认快速失败返回 HTTP `429`），**完全不占用前台槽位**（`--room-fg-concurrency` 默认 `2` / `code="room_busy"`、`--max-active-exec` 默认 `8` / `code="busy"`）。Agent 拉起后台服务或长任务后，前台工具调用可零阻塞继续执行。
 - **Linux 双层 `cgroup v2` 硬电表**：顶层 `keel_sandbox.slice`（`--total-memory-max-mb` 默认 `6144` MiB，`MemorySwapMax=0`）兜底保护宿主机内存；每个房间拥有共享父 slice `keel_sandbox-r_<roomId>.slice`（默认 `768` MiB / `100%` CPU / `256` tasks），使同一房间的后台任务与前台命令共享同一份物理资源电表，租约释放或到期时整棵 slice 一键清零。
+- **`systemd-user` 的 user bus**：该模式下外层 `systemd-run --user` 使用 keel-sandbox 进程自己的 `XDG_RUNTIME_DIR` 与 `DBUS_SESSION_BUS_ADDRESS` 连接 user D-Bus。单元若设置 `ProtectHome=read-only` 或 `ProtectHome=true`，服务挂载命名空间里看不到原来的 `/run/user/<uid>`（`ProtectHome=true` 还会挡住 `/root`、`/home`、`/run/user`），这两个变量要写在服务进程上，例如 `agentos-sandbox.service`。沙箱命令只拿到清洗后的环境，服务进程上的 bus 地址只留在外层 `systemd-run`。
 
 ### 会话级 shell
 
@@ -133,7 +134,7 @@ docker compose up --build
 
 注入只发生在**新进程**上，顺序是：
 
-1. 经安全清洗的基础环境（仅保留 `PATH`、`LANG`/`LC_*`、`TERM`、`TZ` 等安全键，设 `HOME=<workspaceRoot>`、`TMPDIR=<workspaceRoot>/.agentos/tmp` 及受控出口代理 `HTTP_PROXY`/`HTTPS_PROXY`；**不透传**宿主机 `KEEL_SANDBOX_API_KEY` 等服务凭据）
+1. 经安全清洗的基础环境（仅保留 `PATH`、`LANG`/`LC_*`、`TERM`、`TZ` 等安全键，设 `HOME=<workspaceRoot>`、`TMPDIR=<workspaceRoot>/.agentos/tmp` 及受控出口代理 `HTTP_PROXY`/`HTTPS_PROXY`。宿主机 `KEEL_SANDBOX_API_KEY`、`XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS` 不在此列）
 2. 房间 env（覆盖同名）
 3. `POST /shells` 的 `path`（若有，覆盖 `PATH`）
 4. `POST /shells` 的 `export`（同名时覆盖房间 env）
@@ -142,6 +143,7 @@ docker compose up --build
 - `POST /commands` **不带** `shellId`：按 1–2 注入该次命令。`POST /commands/skill` 也是一次性命令，同样注入。
 - `POST /commands` **带** `shellId`：**不再**合并房间 env。shell 只用创建时的环境；之后改 `/env` 不会进已经在跑的 shell，需要新建 shell。
 - `POST /commands/jobs` 是新进程，启动时按 1–2 注入；已经在跑的作业不会热更新。
+- `cgroup=systemd-user` 时，前台命令、后台作业、`POST /commands/skill` 与新建 shell 仍按 1–4 组装沙箱环境。外层 `systemd-run --user` 另外带上服务进程里非空的 `XDG_RUNTIME_DIR` 与 `DBUS_SESSION_BUS_ADDRESS`，用来连接 user D-Bus。`--scope` 的子进程会继承启动环境，因此内层命令经 `/usr/bin/env -i` 按沙箱环境重新装配。房间 env 里的同名键只进入沙箱命令；外层连接始终用服务进程上的值。
 
 ### `POST /files/submit`
 

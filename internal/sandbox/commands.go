@@ -131,9 +131,10 @@ func (c *Commands) Run(ctx context.Context, command string, opts CommandRunOptio
 	if err != nil {
 		return CommandResult{}, err
 	}
-	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
+	launch := c.exec.commandLaunch(argv, room, "", nil)
+	cmd := exec.CommandContext(runCtx, launch.Argv[0], launch.Argv[1:]...)
 	cmd.Dir = cwd
-	cmd.Env = c.exec.ChildEnv(room, "", nil)
+	cmd.Env = launch.Env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		return killProcessGroup(cmd)
@@ -213,9 +214,10 @@ func (c *Commands) Start(ctx context.Context, command string, opts CommandStartO
 		releaseBg()
 		return nil, err
 	}
-	cmd := exec.Command(argv[0], argv[1:]...)
+	launch := c.exec.commandLaunch(argv, room, "", nil)
+	cmd := exec.Command(launch.Argv[0], launch.Argv[1:]...)
 	cmd.Dir = cwd
-	cmd.Env = c.exec.ChildEnv(room, "", nil)
+	cmd.Env = launch.Env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	limit := OutputLimit(opts.MaxOutputChars)

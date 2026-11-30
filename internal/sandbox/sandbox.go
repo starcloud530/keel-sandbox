@@ -53,6 +53,9 @@ func (r *roomExec) AcquireBgSlots(ctx context.Context, queueTimeout *time.Durati
 	return AcquireRoomAndHostSlots(ctx, r.roomBgSlot, r.hostBgGate, qt)
 }
 
+// ChildEnv is the sanitized environment for the sandboxed command.
+// A systemd-run --user wrapper must be started with commandLaunch so host
+// bus variables stay on the outer process.
 func (r *roomExec) ChildEnv(room map[string]string, pathOverride string, export map[string]string) []string {
 	var credNames []string
 	if r.creds != nil {
