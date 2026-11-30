@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -128,6 +129,8 @@ func ProbeCgroupRunner(require bool) (*CgroupRunner, error) {
 			TasksMax:        32,
 		}, []string{trueBin})
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		// Env stays unset: the probe inherits the host process environment, including
+		// XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS when the service unit sets them.
 		out, runErr := exec.CommandContext(ctx, systemdRun, args...).CombinedOutput()
 		cancel()
 		if runErr == nil {
@@ -239,11 +242,109 @@ func (r *CgroupRunner) KillRoomScopes(roomID string) {
 	_ = exec.CommandContext(ctx, r.systemctl, args...).Run()
 }
 
+// systemctlBaseArgs selects the user manager in systemd-user mode.
+// Callers leave Cmd.Env unset so systemctl inherits the host user-bus variables.
 func (r *CgroupRunner) systemctlBaseArgs() []string {
 	if r.mode == CgroupModeSystemdUser {
 		return []string{"--user"}
 	}
 	return nil
+}
+
+// hostUserBusEnvKeys are session-bus coordinates read from the keel-sandbox
+// process. systemd-run --user needs them to open the user D-Bus. They are not
+// sandbox configuration: ProtectHome=read-only and ProtectHome=true hide
+// /run/user/<uid> from the service, so the unit must set both on the host
+// process itself.
+var hostUserBusEnvKeys = []string{
+	"XDG_RUNTIME_DIR",
+	"DBUS_SESSION_BUS_ADDRESS",
+}
+
+// scopeEnvBin rebuilds the payload environment. systemd-run --scope forks the
+// command and the child inherits the launcher environment; --setenv only fills
+// Environment= for a transient service the manager starts, and a service would
+// drop the caller's stdio, working directory, and process group.
+const scopeEnvBin = "/usr/bin/env"
+
+// commandLaunch is the process image used to start one confined command.
+type commandLaunch struct {
+	Argv []string
+	Env  []string
+}
+
+// commandLaunch attaches host user-bus variables to an outer systemd-run --user
+// process and keeps them out of the sandboxed command. Foreground commands,
+// background jobs, skill commands, and persistent shells all go through here
+// after Wrap.
+func (r *roomExec) commandLaunch(argv []string, room map[string]string, pathOverride string, export map[string]string) commandLaunch {
+	child := r.ChildEnv(room, pathOverride, export)
+	if r.cgroup == nil || r.cgroup.Mode() != CgroupModeSystemdUser {
+		return commandLaunch{Argv: argv, Env: child}
+	}
+	sealed, outer, ok := isolateSystemdUserScope(argv, child)
+	if !ok {
+		return commandLaunch{Argv: argv, Env: child}
+	}
+	return commandLaunch{Argv: sealed, Env: outer}
+}
+
+// isolateSystemdUserScope returns the systemd-run argv and the environment for
+// that launcher. The payload after the first "--" runs under `env -i` with
+// childEnv only, so host bus values added to the launcher are not inherited.
+// Host values replace any same-named room values on the launcher; the inner
+// environment is left as the sanitized child environment.
+func isolateSystemdUserScope(argv, childEnv []string) (outArgv, outerEnv []string, ok bool) {
+	if !systemdUserArgv(argv) {
+		return nil, nil, false
+	}
+	sep := systemdRunSeparator(argv)
+	if sep < 0 || sep+1 >= len(argv) {
+		return nil, nil, false
+	}
+	payload := argv[sep+1:]
+	out := make([]string, 0, sep+1+2+len(childEnv)+len(payload))
+	out = append(out, argv[:sep+1]...)
+	out = append(out, scopeEnvBin, "-i")
+	out = append(out, childEnv...)
+	out = append(out, payload...)
+	return out, overlayHostUserBus(childEnv), true
+}
+
+func systemdUserArgv(argv []string) bool {
+	if len(argv) == 0 || filepath.Base(argv[0]) != "systemd-run" {
+		return false
+	}
+	for _, arg := range argv[1:] {
+		if arg == "--" {
+			return false
+		}
+		if arg == "--user" {
+			return true
+		}
+	}
+	return false
+}
+
+func systemdRunSeparator(argv []string) int {
+	for i, arg := range argv {
+		if arg == "--" {
+			return i
+		}
+	}
+	return -1
+}
+
+func overlayHostUserBus(childEnv []string) []string {
+	out := append([]string{}, childEnv...)
+	for _, key := range hostUserBusEnvKeys {
+		value, ok := os.LookupEnv(key)
+		if !ok || value == "" {
+			continue
+		}
+		out = setEnv(out, key, value)
+	}
+	return out
 }
 
 // RoomSliceName builds a valid child slice name ("keel_sandbox-r_<id>.slice") directly under PoolSliceName.

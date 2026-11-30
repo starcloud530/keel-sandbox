@@ -12,6 +12,9 @@
 - Explicit read-only toolchain mounts via `--ro-mount` / `KEEL_SANDBOX_RO_MOUNTS`, integrated with `DiscoverPythonRuntimes` and exposed on `GET /info`.
 - Host-side controlled HTTP + HTTPS `CONNECT` egress proxy (`EgressProxy`) with SSRF & DNS-rebinding protection and optional `--egress-allow-domain` / `KEEL_SANDBOX_EGRESS_ALLOW_DOMAINS`, plus built-in Linux `--unshare-net` Unix-socket bridge (`__netns-bridge`).
 
+### Fixed
+- `cgroup=systemd-user`：外层 `systemd-run --user --scope` 补上宿主机进程中的 `XDG_RUNTIME_DIR` 与 `DBUS_SESSION_BUS_ADDRESS`（有值才带），以便连接 user D-Bus；内层沙箱命令经 `env -i` 只继承清洗后的环境。前台命令、后台作业、技能命令与持久 shell 共用这条边界。
+
 ### Changed
 - Replaced coarse `bwrap --ro-bind / /` with minimal system read-only whitelist mounts + `--unshare-pid` / `--unshare-ipc` / `--unshare-uts` / `--unshare-net` + isolated `/tmp`.
 - Hardened macOS Seatbelt profile to deny reading sensitive host credential paths (`~/.ssh`, `~/.aws`, Docker socket, etc.) and restrict outbound traffic to the controlled proxy.

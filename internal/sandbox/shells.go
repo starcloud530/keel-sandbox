@@ -200,9 +200,10 @@ func (s *Shells) Create(ctx context.Context, opts ShellCreateOptions) (ShellCrea
 	if err != nil {
 		return ShellCreateResult{}, err
 	}
-	cmd := exec.Command(argv[0], argv[1:]...)
+	launch := s.exec.commandLaunch(argv, room, meta.Path, meta.Export)
+	cmd := exec.Command(launch.Argv[0], launch.Argv[1:]...)
 	cmd.Dir = cwd
-	cmd.Env = s.exec.ChildEnv(room, meta.Path, meta.Export)
+	cmd.Env = launch.Env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	stdin, err := cmd.StdinPipe()
